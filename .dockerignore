@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+**/node_modules
+**/dist
+**/build
+**/.dart_tool
+**/.gradle
+**/Pods
+storage
+postgres-data
+redis-data
+*.log
+.vscode
+.idea

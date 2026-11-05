@@ -1,0 +1,53 @@
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+**/*service-account*.json
+**/google-services.json
+**/GoogleService-Info.plist
+apps/client/web/firebase-messaging-sw.js
+
+# Runtime data
+storage/
+!storage/.gitkeep
+postgres-data/
+redis-data/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+**/android/.gradle/
+**/android/local.properties
+**/ios/Pods/
+**/ios/.symlinks/
+**/ios/Flutter/ephemeral/
+
+# IDE / OS
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Workspace-local development tools and large caches
+.tools/
+.cache/
+.docker-data/
+.data/

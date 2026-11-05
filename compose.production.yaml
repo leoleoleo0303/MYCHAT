@@ -1,0 +1,151 @@
+name: mywechat-production
+
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mywechat}
+      POSTGRES_USER: ${POSTGRES_USER:-mywechat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8.2.1-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD}"]
+    volumes:
+      - redis-data:/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" PING | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  server:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/server.Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: ${DATABASE_URL:?Set an URL-encoded DATABASE_URL}
+      DB_SYNCHRONIZE: "false"
+      REDIS_URL: ${REDIS_URL:?Set an URL-encoded REDIS_URL}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
+      CORS_ORIGINS: https://${CHAT_DOMAIN:?Set CHAT_DOMAIN}
+      FILE_STORAGE_PATH: /data/encrypted
+      MAX_ENCRYPTED_FILE_BYTES: ${MAX_ENCRYPTED_FILE_BYTES:-26214400}
+      AVATAR_STORAGE_PATH: /data/avatars
+      MAX_AVATAR_BYTES: ${MAX_AVATAR_BYTES:-2097152}
+      FRIEND_INVITE_MAX_TTL_SECONDS: ${FRIEND_INVITE_MAX_TTL_SECONDS:-900}
+      FCM_ENABLED: ${FCM_ENABLED:-false}
+      PUBLIC_APP_URL: https://${CHAT_DOMAIN}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      PUSH_TOKEN_ENCRYPTION_KEY_BASE64: ${PUSH_TOKEN_ENCRYPTION_KEY_BASE64:-}
+      PUSH_OUTBOX_POLL_MS: ${PUSH_OUTBOX_POLL_MS:-5000}
+      PUSH_OUTBOX_MAX_ATTEMPTS: ${PUSH_OUTBOX_MAX_ATTEMPTS:-8}
+    volumes:
+      - app-storage:/data
+    networks: [backend, frontend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  web:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/web.Dockerfile
+      args:
+        API_BASE_URL: https://${CHAT_DOMAIN}/api
+        REALTIME_URL: https://${CHAT_DOMAIN}/realtime
+        STUN_URL: ${STUN_URL:-stun:stun.l.google.com:19302}
+        TURN_URL: turn:${TURN_DOMAIN:?Set TURN_DOMAIN}:3478
+        TURN_USERNAME: ${TURN_USERNAME:?Set TURN_USERNAME}
+        TURN_PASSWORD: ${TURN_PASSWORD:?Set TURN_PASSWORD}
+        FIREBASE_API_KEY: ${FIREBASE_API_KEY:-}
+        FIREBASE_APP_ID: ${FIREBASE_WEB_APP_ID:-}
+        FIREBASE_MESSAGING_SENDER_ID: ${FIREBASE_MESSAGING_SENDER_ID:-}
+        FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+        FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-}
+        FIREBASE_STORAGE_BUCKET: ${FIREBASE_STORAGE_BUCKET:-}
+        WEB_PUSH_VAPID_KEY: ${WEB_PUSH_VAPID_KEY:-}
+    restart: unless-stopped
+    environment:
+      CHAT_DOMAIN: ${CHAT_DOMAIN:?Set CHAT_DOMAIN}
+      # Origins the web client's on-device AI assistant may call (CSP connect-src).
+      AI_CONNECT_SRC: ${AI_CONNECT_SRC:-https://api.openai.com https://api.deepseek.com https://dashscope.aliyuncs.com https://api.moonshot.cn https://open.bigmodel.cn}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [frontend]
+    depends_on:
+      server:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+
+  coturn:
+    image: coturn/coturn:4.6.3
+    restart: unless-stopped
+    command:
+      - --no-cli
+      - --log-file=stdout
+      - --fingerprint
+      - --lt-cred-mech
+      - --realm=${TURN_DOMAIN:?Set TURN_DOMAIN}
+      - --user=${TURN_USERNAME}:${TURN_PASSWORD}
+      - --external-ip=${TURN_EXTERNAL_IP:?Set TURN_EXTERNAL_IP}
+      - --min-port=49160
+      - --max-port=49200
+    ports:
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
+      - "49160-49200:49160-49200/udp"
+    networks: [frontend]
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  frontend:
+  backend:
+    internal: true
+
+volumes:
+  postgres-data:
+  redis-data:
+  app-storage:
+  caddy-data:
+  caddy-config:

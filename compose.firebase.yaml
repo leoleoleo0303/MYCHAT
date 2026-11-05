@@ -1,0 +1,10 @@
+services:
+  server:
+    environment:
+      FCM_ENABLED: "true"
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase-service-account.json
+    volumes:
+      - type: bind
+        source: ${FIREBASE_CREDENTIALS_FILE:?Set FIREBASE_CREDENTIALS_FILE}
+        target: /run/secrets/firebase-service-account.json
+        read_only: true

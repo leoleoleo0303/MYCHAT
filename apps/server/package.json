@@ -1,0 +1,49 @@
+{
+  "name": "@mywechat/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "postbuild": "tsc-alias -p tsconfig.build.json --resolve-full-paths --resolve-full-extension .js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/main.js",
+    "start:dev": "tsx watch src/main.ts"
+  },
+  "dependencies": {
+    "@nestjs/common": "12.3.2",
+    "@nestjs/config": "12.0.1",
+    "@nestjs/core": "12.3.2",
+    "@nestjs/jwt": "12.0.3",
+    "@nestjs/platform-express": "12.3.2",
+    "@nestjs/platform-socket.io": "12.3.2",
+    "@nestjs/typeorm": "12.0.2",
+    "@nestjs/websockets": "12.3.2",
+    "@socket.io/redis-adapter": "8.3.0",
+    "class-transformer": "0.5.1",
+    "class-validator": "0.15.1",
+    "express": "5.3.0",
+    "google-auth-library": "11.3.2",
+    "helmet": "8.3.0",
+    "multer": "2.5.0",
+    "pg": "8.23.1",
+    "redis": "6.3.0",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "sharp": "0.35.5",
+    "socket.io": "4.8.4",
+    "typeorm": "1.1.1"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/multer": "2.3.0",
+    "@types/node": "26.6.3",
+    "tsc-alias": "1.9.7",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

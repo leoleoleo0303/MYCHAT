@@ -1,0 +1,17 @@
+{
+  "name": "mywechat",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/server"
+  ],
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "server:build": "npm run build --workspace @mywechat/server",
+    "server:typecheck": "npm run typecheck --workspace @mywechat/server",
+    "server:start": "npm run start --workspace @mywechat/server",
+    "server:dev": "npm run start:dev --workspace @mywechat/server"
+  }
+}
