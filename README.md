@@ -1,4 +1,4 @@
-# MyWechat
+# MYChat
 
 跨平台加密即时通讯 MVP。Flutter 客户端覆盖 Android、iOS、Web、Windows 和 Linux；NestJS 服务端提供账号、好友、多设备、公钥目录、直聊、加密附件、消息回执、推送和 WebRTC 信令。
 
@@ -65,3 +65,9 @@ mywechat/
 - [域名、HTTPS 和容器生产部署](docs/production.md)
 
 > `e2ee-v1` 是未审计的静态设备密钥 MVP 协议，不是 Signal，缺少前向保密、入侵后恢复和密钥透明。上线前必须替换为经审计的 Signal/MLS 实现并完成安全评估。当前项目不包含群语音/视频通话、支付、小程序、账号找回或内容举报系统；圈子帖子和评论不是端到端加密。
+
+## 许可证 / License
+
+本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE)：允许个人学习、研究和其他非商业用途；任何商业用途都需要事先取得作者书面授权，详见 [许可说明](COMMERCIAL-LICENSE.md)。
+
+Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). Noncommercial use is free; any commercial use requires a separate written license. See [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).

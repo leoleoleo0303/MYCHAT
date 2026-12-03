@@ -1,6 +1,7 @@
 {
   "name": "mywechat-deploy",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Deploys MyWechat to a single Ubuntu host (systemd + nginx + PostgreSQL).",
   "engines": {
