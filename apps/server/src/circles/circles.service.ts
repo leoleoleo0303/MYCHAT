@@ -7,7 +7,8 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, MoreThanOrEqual, Repository } from 'typeorm';
+import type { AccessPrincipal } from '../common/auth-context';
 import { userPairKey } from '../common/pairs';
 import {
   Circle,
@@ -16,11 +17,13 @@ import {
   CircleJoinRequest,
   CircleJoinRequestStatus,
   CirclePost,
+  CirclePostEnvelope,
   CircleVisibility,
   Conversation,
   ConversationMember,
   ConversationRole,
   ConversationType,
+  Device,
   Friendship,
   FriendshipStatus,
   User,
@@ -31,8 +34,9 @@ import type {
   CreateCircleCommentDto,
   CreateCircleDto,
   CreateCirclePostDto,
+  CreateEncryptedCirclePostDto,
+  CirclePostsQueryDto,
   CursorPageQueryDto,
-  JoinCircleDto,
   UpdateCircleDto,
 } from './circles.dto';
 
@@ -111,8 +115,6 @@ export class CirclesService {
     private readonly files: FilesService,
     @InjectRepository(Circle)
     private readonly circles: Repository<Circle>,
-    @InjectRepository(CircleJoinRequest)
-    private readonly requests: Repository<CircleJoinRequest>,
     @InjectRepository(CirclePost)
     private readonly posts: Repository<CirclePost>,
     @InjectRepository(CircleComment)
@@ -140,6 +142,7 @@ export class CirclesService {
         conversationId: conversation.id,
         userId,
         role: ConversationRole.OWNER,
+        circleAccessLevel: 3,
       });
       const created = manager.create(Circle, {
         id: randomUUID(),
@@ -147,7 +150,7 @@ export class CirclesService {
         name: dto.name,
         description: dto.description ?? '',
         visibility: dto.visibility,
-        joinMode: dto.joinMode,
+        joinMode: CircleJoinMode.OPEN,
         ownerUserId: userId,
       });
       await manager.insert(Circle, created);
@@ -213,7 +216,7 @@ export class CirclesService {
     if (dto.name !== undefined) circle.name = dto.name;
     if (dto.description !== undefined) circle.description = dto.description;
     if (dto.visibility !== undefined) circle.visibility = dto.visibility;
-    if (dto.joinMode !== undefined) circle.joinMode = dto.joinMode;
+    circle.joinMode = CircleJoinMode.OPEN;
     await this.circles.save(circle);
     await this.notifyMembers(circle);
     return (await this.views(userId, [circle]))[0]!;
@@ -240,57 +243,17 @@ export class CirclesService {
 
   // ------------------------------------------------------------- membership
 
-  async join(
-    userId: string,
-    circleId: string,
-    dto: JoinCircleDto,
-  ): Promise<object> {
+  async join(userId: string, circleId: string): Promise<object> {
     const circle = await this.requireCircle(circleId);
     if (circle.visibility !== CircleVisibility.PUBLIC) {
       throw new NotFoundException('Circle not found');
     }
-    if (await this.membershipOf(circle, userId)) {
-      throw new ConflictException('Already a circle member');
-    }
-
-    if (circle.joinMode === CircleJoinMode.OPEN) {
-      await this.addMemberLocked(circle, userId);
+    if (!(await this.membershipOf(circle, userId))) {
+      await this.addMemberLocked(circle, userId, true);
       await this.notifyMembers(circle);
-      return {
-        status: 'JOINED',
-        circle: (await this.views(userId, [circle]))[0]!,
-      };
     }
-
-    const message = dto.message ?? '';
-    const existing = await this.requests.findOneBy({ circleId, userId });
-    if (existing) {
-      existing.status = CircleJoinRequestStatus.PENDING;
-      existing.message = message;
-      existing.responderUserId = null;
-      existing.respondedAt = null;
-      await this.requests.save(existing);
-    } else {
-      try {
-        await this.requests.insert({
-          id: randomUUID(),
-          circleId,
-          userId,
-          message,
-          status: CircleJoinRequestStatus.PENDING,
-          responderUserId: null,
-          respondedAt: null,
-        });
-      } catch (error) {
-        if (!isUniqueViolation(error)) {
-          throw error;
-        }
-        // A concurrent request from the same user already exists.
-      }
-    }
-    await this.notifyManagers(circle, [userId]);
     return {
-      status: 'PENDING',
+      status: 'JOINED',
       circle: (await this.views(userId, [circle]))[0]!,
     };
   }
@@ -313,7 +276,7 @@ export class CirclesService {
 
   async listMembers(userId: string, circleId: string): Promise<object[]> {
     const circle = await this.requireCircle(circleId);
-    await this.requireMember(circle, userId);
+    const viewer = await this.requireMember(circle, userId);
     const rows = await this.members.find({
       where: { conversationId: circle.conversationId },
       order: { joinedAt: 'ASC' },
@@ -329,6 +292,9 @@ export class CirclesService {
       .map((row) => ({
         user: users.get(row.userId)!,
         role: row.role,
+        ...(MANAGER_ROLES.includes(viewer.role) || row.userId === userId
+          ? { accessLevel: row.circleAccessLevel }
+          : {}),
         joinedAt: row.joinedAt,
       }));
   }
@@ -398,70 +364,147 @@ export class CirclesService {
     if (!target) {
       throw new NotFoundException('Circle member not found');
     }
-    target.role = role;
-    await this.members.save(target);
+    await this.members.update({ id: target.id }, { role });
     await this.notifyMembers(circle);
   }
 
   async listRequests(actorId: string, circleId: string): Promise<object[]> {
     const circle = await this.requireCircle(circleId);
     await this.requireRole(circle, actorId, MANAGER_ROLES);
-    const rows = await this.requests.find({
-      where: { circleId, status: CircleJoinRequestStatus.PENDING },
-      order: { createdAt: 'ASC' },
-      take: 100,
-    });
-    const users = await this.userViews(rows.map((row) => row.userId));
-    return rows
-      .filter((row) => users.has(row.userId))
-      .map((row) => ({
-        id: row.id,
-        user: users.get(row.userId)!,
-        message: row.message,
-        status: row.status,
-        createdAt: row.createdAt,
-      }));
+    return [];
   }
 
   async respond(
     actorId: string,
     circleId: string,
-    requestId: string,
-    approve: boolean,
   ): Promise<void> {
     const circle = await this.requireCircle(circleId);
     await this.requireRole(circle, actorId, MANAGER_ROLES);
-    const request = await this.requests.findOneBy({ id: requestId, circleId });
-    if (!request) {
-      throw new NotFoundException('Join request not found');
-    }
-    if (request.status !== CircleJoinRequestStatus.PENDING) {
-      throw new ConflictException('Join request was already handled');
-    }
-    if (approve && !(await this.membershipOf(circle, request.userId))) {
-      await this.addMemberLocked(circle, request.userId);
-    }
-    request.status = approve
-      ? CircleJoinRequestStatus.APPROVED
-      : CircleJoinRequestStatus.REJECTED;
-    request.responderUserId = actorId;
-    request.respondedAt = new Date();
-    await this.requests.save(request);
-    await this.notifyMembers(circle, [request.userId]);
+    throw new ConflictException('Circle join requests are closed; public circles are open');
+  }
+
+  async setAccessLevel(actorId: string, circleId: string, targetId: string, level: number): Promise<void> {
+    const circle = await this.requireCircle(circleId);
+    await this.dataSource.transaction(async (manager) => {
+      const members = await manager.getRepository(ConversationMember)
+        .createQueryBuilder('member').setLock('pessimistic_write')
+        .where('member.conversationId = :conversationId', { conversationId: circle.conversationId })
+        .andWhere('member.userId IN (:...users)', { users: [...new Set([actorId, targetId])] })
+        .orderBy('member.id', 'ASC').getMany();
+      const actor = members.find((member) => member.userId === actorId);
+      const target = members.find((member) => member.userId === targetId);
+      if (!actor || !MANAGER_ROLES.includes(actor.role)) {
+        throw new ForbiddenException('只有圈主和管理员可设置解密等级');
+      }
+      if (!target) throw new NotFoundException('Circle member not found');
+      if (target.role === ConversationRole.OWNER ||
+        (actor.role === ConversationRole.ADMIN &&
+          (target.role !== ConversationRole.MEMBER ||
+            Math.max(target.circleAccessLevel, level) > actor.circleAccessLevel))) {
+        throw new ForbiddenException('无权调整该成员的解密等级');
+      }
+      await manager.update(ConversationMember, { id: target.id }, { circleAccessLevel: level });
+    });
+    await this.notifyMembers(circle);
+  }
+
+  async postDevices(userId: string, circleId: string, level: number): Promise<object[]> {
+    const circle = await this.requireCircle(circleId);
+    await this.requireMember(circle, userId);
+    const members = await this.members.findBy({
+      conversationId: circle.conversationId,
+      circleAccessLevel: MoreThanOrEqual(level),
+    });
+    const devices = await this.activeDevices(this.dataSource.manager, members.map((member) => member.userId));
+    return devices.map(({ id, userId, encryptionPublicKey, signingPublicKey, name, platform, createdAt }) =>
+      ({ id, userId, encryptionPublicKey, signingPublicKey, name, platform, createdAt }));
+  }
+
+  async createEncryptedPost(principal: AccessPrincipal, circleId: string, dto: CreateEncryptedCirclePostDto): Promise<object> {
+    const recipientUsers = await this.dataSource.transaction(async (manager) => {
+      const circle = await manager.getRepository(Circle).createQueryBuilder('circle')
+        .setLock('pessimistic_read').where('circle.id = :circleId', { circleId }).getOne();
+      if (!circle) throw new NotFoundException('Circle not found');
+      const members = await manager.getRepository(ConversationMember).createQueryBuilder('member')
+        .setLock('pessimistic_read').where('member.conversationId = :conversationId', {
+          conversationId: circle.conversationId,
+        }).orderBy('member.id', 'ASC').getMany();
+      if (!members.some((member) => member.userId === principal.userId)) {
+        throw new ForbiddenException('Circle membership is required');
+      }
+      if (!await manager.existsBy(Device, { id: principal.deviceId, userId: principal.userId, revokedAt: IsNull() })) {
+        throw new ForbiddenException('Sending device is no longer active');
+      }
+      const users = members.filter((member) => member.circleAccessLevel >= dto.level).map((member) => member.userId);
+      const devices = await this.activeDevices(manager, users);
+      const wrappedIds = new Set(dto.envelopes.map((envelope) => envelope.recipientDeviceId));
+      if (!devices.length || wrappedIds.size !== dto.envelopes.length ||
+        devices.length !== wrappedIds.size || !devices.every((device) => wrappedIds.has(device.id))) {
+        throw new BadRequestException('Envelopes must cover every active device authorized for this level');
+      }
+      if (dto.envelopes.some((envelope) => Buffer.from(envelope.wrappedKey, 'base64').length !== 60)) {
+        throw new BadRequestException('Encrypted key is invalid');
+      }
+      await manager.insert(CirclePost, {
+        id: dto.id,
+        circleId,
+        authorUserId: principal.userId,
+        accessLevel: dto.level,
+        senderDeviceId: principal.deviceId,
+        encryptedPayload: dto.encryptedPayload,
+        signature: dto.signature,
+      });
+      await manager.insert(CirclePostEnvelope, dto.envelopes.map((envelope) => ({
+        postId: dto.id,
+        recipientDeviceId: envelope.recipientDeviceId,
+        wrappedKey: envelope.wrappedKey,
+      })));
+      return devices.map((device) => device.userId);
+    });
+    this.publisher.circlePostsChanged(recipientUsers, { circleId, postId: dto.id });
+    return { id: dto.id };
   }
 
   // ------------------------------------------------------------------ posts
 
   async listPosts(
-    userId: string,
+    principal: AccessPrincipal,
     circleId: string,
-    query: CursorPageQueryDto,
+    query: CirclePostsQueryDto,
   ): Promise<{ items: object[]; nextCursor: string | null }> {
     const circle = await this.requireCircle(circleId);
-    await this.requireMember(circle, userId);
+    const membership = await this.membershipOf(circle, principal.userId);
+    if (!membership && circle.visibility === CircleVisibility.PRIVATE) {
+      throw new NotFoundException('Circle not found');
+    }
+    const level = query.level ?? 0;
     const builder = this.posts
       .createQueryBuilder('post')
       .where('post.circleId = :circleId', { circleId });
+    if (level > 0) {
+      if (!membership || membership.circleAccessLevel < level) {
+        throw new ForbiddenException('没有本级消息的阅读权限');
+      }
+      builder
+        .innerJoin(ConversationMember, 'viewer',
+          'viewer.id = :memberId AND viewer.circleAccessLevel >= :level AND viewer.joinedAt <= post.createdAt',
+          { memberId: membership.id, level })
+        .innerJoin(CirclePostEnvelope, 'delivery',
+          'delivery.postId = post.id AND delivery.recipientDeviceId = :deviceId',
+          { deviceId: principal.deviceId })
+        .andWhere('post.accessLevel = :level', { level });
+    } else {
+      builder.andWhere(`(
+        ((post.accessLevel IS NULL OR post.accessLevel = 0) AND EXISTS (
+          SELECT 1 FROM conversation_members member
+          WHERE member.conversation_id = :conversationId AND member.user_id = :viewerId
+        ))
+        OR (post.accessLevel = 0 AND EXISTS (
+          SELECT 1 FROM circles current_circle
+          WHERE current_circle.id = post.circleId AND current_circle.visibility = 'PUBLIC'
+        ))
+      )`, { conversationId: circle.conversationId, viewerId: principal.userId });
+    }
     if (query.cursor) {
       const cursor = decodeCursor(query.cursor);
       builder.andWhere(
@@ -472,23 +515,49 @@ export class CirclesService {
     const rows = await builder
       .orderBy('post.createdAt', 'DESC')
       .addOrderBy('post.id', 'DESC')
-      .take(query.limit + 1)
+      .limit(query.limit + 1)
       .getMany();
     const hasMore = rows.length > query.limit;
     const page = hasMore ? rows.slice(0, query.limit) : rows;
     if (page.length === 0) {
       return { items: [], nextCursor: null };
     }
-    const [users, counts] = await Promise.all([
+    const [users, counts, envelopes, devices] = await Promise.all([
       this.userViews(page.map((post) => post.authorUserId)),
-      this.commentCounts(page.map((post) => post.id)),
+      level === 0 ? this.commentCounts(page.map((post) => post.id)) : new Map<string, number>(),
+      level > 0 ? this.dataSource.manager.findBy(CirclePostEnvelope, {
+        postId: In(page.map((post) => post.id)), recipientDeviceId: principal.deviceId,
+      }) : [],
+      level > 0 ? this.dataSource.manager.findBy(Device, { id: In(page.map((post) => post.senderDeviceId!)) }) : [],
     ]);
+    const envelopeByPost = new Map(envelopes.map((envelope) => [envelope.postId, envelope.wrappedKey]));
+    const senderById = new Map(devices.map((device) => [device.id, device]));
     return {
-      items: page
-        .filter((post) => users.has(post.authorUserId))
-        .map((post) =>
-          this.postView(post, users.get(post.authorUserId)!, counts.get(post.id) ?? 0),
-        ),
+      items: page.flatMap((post) => {
+        const author = users.get(post.authorUserId);
+        if (!author) return [];
+        const view = this.postView(post, author, counts.get(post.id) ?? 0);
+        if (level === 0) return [view];
+        const device = senderById.get(post.senderDeviceId!);
+        const wrappedKey = envelopeByPost.get(post.id);
+        if (!device || !wrappedKey) return [];
+        return [{ ...view, secureMessage: {
+          id: post.id,
+          clientMessageId: post.id,
+          conversationId: `circle-post:${circleId}:${level}`,
+          senderUserId: post.authorUserId,
+          kind: 'TEXT',
+          encryptedPayload: post.encryptedPayload,
+          signature: post.signature,
+          protocolVersion: 'e2ee-v1',
+          createdAt: post.createdAt,
+          wrappedKey,
+          senderDevice: {
+            id: device.id, userId: device.userId, encryptionPublicKey: device.encryptionPublicKey,
+            signingPublicKey: device.signingPublicKey, revokedAt: device.revokedAt,
+          },
+        } }];
+      }),
       nextCursor: hasMore ? encodeCursor(page[page.length - 1]!) : null,
     };
   }
@@ -505,6 +574,7 @@ export class CirclesService {
       circleId,
       authorUserId: userId,
       body: dto.body,
+      accessLevel: dto.level === 0 && circle.visibility === CircleVisibility.PUBLIC ? 0 : null,
     });
     await this.posts.insert(post);
     const saved = await this.posts.findOneByOrFail({ id: post.id });
@@ -530,11 +600,19 @@ export class CirclesService {
     if (post.authorUserId !== userId && !MANAGER_ROLES.includes(membership.role)) {
       throw new ForbiddenException('Only the author or a circle admin can delete this post');
     }
+    const recipients = post.accessLevel
+      ? (await this.dataSource.manager.getRepository(Device)
+          .createQueryBuilder('device')
+          .innerJoin(CirclePostEnvelope, 'delivery',
+            'delivery.recipientDeviceId = device.id AND delivery.postId = :postId', { postId })
+          .innerJoin(ConversationMember, 'member',
+            'member.userId = device.userId AND member.conversationId = :conversationId AND member.circleAccessLevel >= :level',
+            { conversationId: circle.conversationId, level: post.accessLevel })
+          .select('device.userId', 'userId').distinct(true).getRawMany<{ userId: string }>())
+          .map((row) => row.userId)
+      : await this.memberIds(circle.conversationId);
     await this.posts.delete({ id: post.id });
-    this.publisher.circlePostsChanged(
-      await this.memberIds(circle.conversationId),
-      { circleId, postId },
-    );
+    this.publisher.circlePostsChanged(recipients, { circleId, postId });
   }
 
   async listComments(
@@ -544,8 +622,11 @@ export class CirclesService {
     query: CursorPageQueryDto,
   ): Promise<{ items: object[]; nextCursor: string | null }> {
     const circle = await this.requireCircle(circleId);
-    await this.requireMember(circle, userId);
-    await this.requirePost(circleId, postId);
+    const membership = await this.membershipOf(circle, userId);
+    const post = await this.requirePlaintextPost(circleId, postId);
+    if (!membership && (circle.visibility !== CircleVisibility.PUBLIC || post.accessLevel !== 0)) {
+      throw new NotFoundException('Post not found');
+    }
     const builder = this.comments
       .createQueryBuilder('comment')
       .where('comment.postId = :postId', { postId });
@@ -580,7 +661,7 @@ export class CirclesService {
   ): Promise<object> {
     const circle = await this.requireCircle(circleId);
     await this.requireMember(circle, userId);
-    await this.requirePost(circleId, postId);
+    await this.requirePlaintextPost(circleId, postId);
     const comment = this.comments.create({
       id: randomUUID(),
       postId,
@@ -605,7 +686,7 @@ export class CirclesService {
   ): Promise<void> {
     const circle = await this.requireCircle(circleId);
     const membership = await this.requireMember(circle, userId);
-    await this.requirePost(circleId, postId);
+    await this.requirePlaintextPost(circleId, postId);
     const comment = await this.comments.findOneBy({ id: commentId, postId });
     if (!comment) {
       throw new NotFoundException('Comment not found');
@@ -635,12 +716,17 @@ export class CirclesService {
     return circle;
   }
 
-  private async requirePost(circleId: string, postId: string): Promise<CirclePost> {
+  private async requirePlaintextPost(circleId: string, postId: string): Promise<CirclePost> {
     const post = await this.posts.findOneBy({ id: postId, circleId });
-    if (!post) {
+    if (!post || (post.accessLevel ?? 0) > 0) {
       throw new NotFoundException('Post not found');
     }
     return post;
+  }
+
+  private activeDevices(manager: EntityManager, users: string[]): Promise<Device[]> {
+    if (!users.length) return Promise.resolve([]);
+    return manager.findBy(Device, { userId: In(users), revokedAt: IsNull() });
   }
 
   private membershipOf(
@@ -677,15 +763,21 @@ export class CirclesService {
   }
 
   /** Adds a MEMBER under a row lock on the circle so the cap cannot be raced. */
-  private async addMemberLocked(circle: Circle, userId: string): Promise<void> {
+  private async addMemberLocked(circle: Circle, userId: string, publicJoin = false): Promise<void> {
     try {
       await this.dataSource.transaction(async (manager) => {
-        await manager
+        const current = await manager
           .getRepository(Circle)
           .createQueryBuilder('circle')
           .setLock('pessimistic_write')
           .where('circle.id = :id', { id: circle.id })
           .getOneOrFail();
+        if (publicJoin && current.visibility !== CircleVisibility.PUBLIC) {
+          throw new NotFoundException('Circle not found');
+        }
+        if (publicJoin && await manager.existsBy(ConversationMember, { conversationId: circle.conversationId, userId })) {
+          return;
+        }
         const count = await manager.countBy(ConversationMember, {
           conversationId: circle.conversationId,
         });
@@ -736,23 +828,6 @@ export class CirclesService {
     );
   }
 
-  private async notifyManagers(
-    circle: Circle,
-    extraUserIds: readonly string[] = [],
-  ): Promise<void> {
-    const managers = await this.members.find({
-      select: { userId: true },
-      where: {
-        conversationId: circle.conversationId,
-        role: In([...MANAGER_ROLES]),
-      },
-    });
-    this.publisher.circleChanged(
-      [...managers.map((row) => row.userId), ...extraUserIds],
-      { circleId: circle.id, conversationId: null },
-    );
-  }
-
   private async userViews(
     userIds: readonly string[],
   ): Promise<Map<string, PublicUserView>> {
@@ -793,8 +868,7 @@ export class CirclesService {
       return [];
     }
     const conversationIds = circles.map((circle) => circle.conversationId);
-    const circleIds = circles.map((circle) => circle.id);
-    const [countRows, memberships, requests] = await Promise.all([
+    const [countRows, memberships] = await Promise.all([
       this.members
         .createQueryBuilder('member')
         .select('member.conversationId', 'conversationId')
@@ -803,41 +877,17 @@ export class CirclesService {
         .groupBy('member.conversationId')
         .getRawMany<{ conversationId: string; count: string }>(),
       this.members.findBy({ userId, conversationId: In(conversationIds) }),
-      this.requests.findBy({ userId, circleId: In(circleIds) }),
     ]);
     const counts = new Map(
       countRows.map((row) => [row.conversationId, Number(row.count)]),
     );
-    const roleByConversation = new Map(
-      memberships.map((member) => [member.conversationId, member.role]),
+    const membershipByConversation = new Map(
+      memberships.map((member) => [member.conversationId, member]),
     );
-    const requestByCircle = new Map(
-      requests.map((request) => [request.circleId, request.status]),
-    );
-
-    const managedCircleIds = circles
-      .filter((circle) => {
-        const role = roleByConversation.get(circle.conversationId);
-        return role !== undefined && MANAGER_ROLES.includes(role);
-      })
-      .map((circle) => circle.id);
-    const pendingRows =
-      managedCircleIds.length === 0
-        ? []
-        : await this.requests
-            .createQueryBuilder('request')
-            .select('request.circleId', 'circleId')
-            .addSelect('COUNT(request.id)', 'count')
-            .where('request.circleId IN (:...managedCircleIds)', { managedCircleIds })
-            .andWhere('request.status = :status', {
-              status: CircleJoinRequestStatus.PENDING,
-            })
-            .groupBy('request.circleId')
-            .getRawMany<{ circleId: string; count: string }>();
-    const pending = new Map(pendingRows.map((row) => [row.circleId, Number(row.count)]));
 
     return circles.map((circle) => {
-      const myRole = roleByConversation.get(circle.conversationId) ?? null;
+      const membership = membershipByConversation.get(circle.conversationId);
+      const myRole = membership?.role ?? null;
       return {
         id: circle.id,
         conversationId: myRole ? circle.conversationId : null,
@@ -849,20 +899,22 @@ export class CirclesService {
         memberCount: counts.get(circle.conversationId) ?? 0,
         maxMembers: MAX_CIRCLE_MEMBERS,
         myRole,
-        joinRequestStatus: myRole ? null : (requestByCircle.get(circle.id) ?? null),
-        pendingRequestCount: pending.get(circle.id) ?? 0,
+        myAccessLevel: membership?.circleAccessLevel ?? 0,
+        joinRequestStatus: null,
+        pendingRequestCount: 0,
         createdAt: circle.createdAt,
         updatedAt: circle.updatedAt,
       };
     });
   }
 
-  private postView(post: CirclePost, author: PublicUserView, commentCount: number): object {
+  private postView(post: CirclePost, author: PublicUserView, commentCount: number) {
     return {
       id: post.id,
       circleId: post.circleId,
       author,
       body: post.body,
+      accessLevel: post.accessLevel,
       commentCount,
       createdAt: post.createdAt,
     };

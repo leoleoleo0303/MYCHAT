@@ -36,12 +36,17 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
   StreamSubscription<RealtimeEvent>? _subscription;
   CircleView? _circle;
   List<CircleMember> _members = const <CircleMember>[];
-  List<CircleJoinRequestView> _requests = const <CircleJoinRequestView>[];
   List<CirclePost> _posts = const <CirclePost>[];
+  final Map<String, Future<String>> _openedPosts = <String, Future<String>>{};
+  int _feedLevel = 0;
+  int? _publishLevel;
+  int _circleLoad = 0;
+  int _postLoad = 0;
   String? _nextCursor;
   bool _loading = true;
   bool _busy = false;
   bool _loadingMore = false;
+  bool _loadingPosts = false;
   String? _error;
   bool _gone = false;
 
@@ -52,8 +57,21 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
   void initState() {
     super.initState();
     _circle = widget.initial;
-    _subscription = widget.controller.realtime.events.listen((RealtimeEvent event) {
-      if (event is CircleChangedNotification && event.circleId == widget.circleId) {
+    _subscription = widget.controller.realtime.events.listen((
+      RealtimeEvent event,
+    ) {
+      if (event is RealtimeConnected ||
+          event is CircleChangedNotification &&
+              event.circleId == widget.circleId) {
+        if (!mounted) return;
+        if (_feedLevel > 0) {
+          setState(() {
+            _openedPosts.clear();
+            _posts = const <CirclePost>[];
+            _nextCursor = null;
+            _postLoad++;
+          });
+        }
         unawaited(_load(silent: true));
       } else if (event is CirclePostsNotification &&
           event.circleId == widget.circleId) {
@@ -64,6 +82,7 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
   }
 
   Future<void> _load({bool silent = false}) async {
+    final int request = ++_circleLoad;
     if (!silent) {
       setState(() {
         _loading = _circle == null;
@@ -73,42 +92,44 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
     try {
       final CircleView circle = await _api.getCircle(widget.circleId);
       List<CircleMember> members = const <CircleMember>[];
-      List<CircleJoinRequestView> requests = const <CircleJoinRequestView>[];
       if (circle.isMember) {
         members = await _api.getCircleMembers(circle.id);
-        if (circle.myRole!.canManage) {
-          requests = await _api.getCircleJoinRequests(circle.id);
-        }
       }
-      if (!mounted) {
+      if (!mounted || request != _circleLoad) {
         return;
       }
-      final bool becameMember = circle.isMember && !(_circle?.isMember ?? false);
       setState(() {
+        if (!circle.isMember || _feedLevel > circle.myAccessLevel) {
+          _feedLevel = 0;
+          _posts = const <CirclePost>[];
+          _openedPosts.clear();
+          _nextCursor = null;
+        }
         _circle = circle;
         _members = members;
-        _requests = requests;
         _loading = false;
         _gone = false;
+        _error = null;
       });
-      if (circle.isMember && (becameMember || _posts.isEmpty)) {
-        await _loadPosts();
-      }
+      await _loadPosts();
     } on ApiException catch (error) {
-      if (!mounted) {
+      if (!mounted || request != _circleLoad) {
         return;
       }
       setState(() {
         _loading = false;
         if (error.statusCode == 404 || error.statusCode == 403) {
           _gone = true;
+          _postLoad++;
+          _posts = const <CirclePost>[];
+          _openedPosts.clear();
           _error = '圈子已解散，或你已不在这个私密圈子中';
         } else {
           _error = error.toString();
         }
       });
     } on Object catch (error) {
-      if (mounted) {
+      if (mounted && request == _circleLoad) {
         setState(() {
           _loading = false;
           _error = error.toString();
@@ -118,35 +139,74 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
   }
 
   Future<void> _loadPosts() async {
-    if (!(_circle?.isMember ?? false)) {
-      return;
-    }
+    if (!mounted || _circle == null || _gone) return;
+    final int request = ++_postLoad;
+    final int level = _feedLevel;
+    setState(() {
+      _loadingPosts = true;
+      _loadingMore = false;
+    });
     try {
-      final CursorPage<CirclePost> page = await _api.getCirclePosts(widget.circleId);
-      if (mounted) {
+      final CursorPage<CirclePost> page = await _api.getCirclePosts(
+        widget.circleId,
+        level: level,
+      );
+      if (mounted && request == _postLoad) {
         setState(() {
           _posts = page.items;
           _nextCursor = page.nextCursor;
+          _openedPosts.removeWhere(
+            (id, _) => !_posts.any((post) => post.id == id),
+          );
         });
       }
     } on Object catch (error) {
-      if (mounted) {
-        setState(() => _error = error.toString());
+      if (mounted && request == _postLoad) {
+        setState(() {
+          if (error is ApiException &&
+              (error.statusCode == 403 || error.statusCode == 404)) {
+            _posts = const <CirclePost>[];
+            _openedPosts.clear();
+            _nextCursor = null;
+          }
+          _error = error.toString();
+        });
       }
+    } finally {
+      if (mounted && request == _postLoad)
+        setState(() => _loadingPosts = false);
     }
+  }
+
+  void _selectFeedLevel(int level) {
+    if (level == _feedLevel) return;
+    setState(() {
+      _feedLevel = level;
+      _posts = const <CirclePost>[];
+      _openedPosts.clear();
+      _nextCursor = null;
+      _error = null;
+    });
+    unawaited(_loadPosts());
   }
 
   Future<void> _loadMorePosts() async {
     final String? cursor = _nextCursor;
-    if (cursor == null || _loadingMore) {
+    if (cursor == null || _loadingMore || _loadingPosts) {
       return;
     }
     setState(() => _loadingMore = true);
+    final int request = _postLoad;
     try {
-      final CursorPage<CirclePost> page =
-          await _api.getCirclePosts(widget.circleId, cursor: cursor);
-      if (mounted) {
-        final Set<String> known = _posts.map((CirclePost post) => post.id).toSet();
+      final CursorPage<CirclePost> page = await _api.getCirclePosts(
+        widget.circleId,
+        cursor: cursor,
+        level: _feedLevel,
+      );
+      if (mounted && request == _postLoad) {
+        final Set<String> known = _posts
+            .map((CirclePost post) => post.id)
+            .toSet();
         setState(() {
           _posts = <CirclePost>[
             ..._posts,
@@ -156,11 +216,11 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
         });
       }
     } on Object catch (error) {
-      if (mounted) {
+      if (mounted && request == _postLoad) {
         setState(() => _error = error.toString());
       }
     } finally {
-      if (mounted) {
+      if (mounted && request == _postLoad) {
         setState(() => _loadingMore = false);
       }
     }
@@ -177,7 +237,9 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
     try {
       await action();
       if (mounted && success != null) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(success)));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(success)));
       }
     } on Object catch (error) {
       if (mounted) {
@@ -192,34 +254,34 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
 
   Future<void> _join() async {
     final CircleView circle = _circle!;
-    String? message;
-    if (circle.joinMode == CircleJoinMode.approval) {
-      message = await askJoinMessage(context, circle);
-      if (message == null) {
-        return;
-      }
-    }
     await _run(() async {
-      final CircleJoinResult result = await _api.joinCircle(circle.id, message: message);
-      if (mounted && !result.joined) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已提交申请，等待圈主或管理员审核')),
-        );
-      }
-      await _load(silent: true);
+      final CircleJoinResult result = await _api.joinCircle(circle.id);
+      if (!result.joined) throw StateError('暂时无法直接加入此圈子');
+      if (mounted) await _load(silent: true);
     });
   }
 
   Future<void> _publish() async {
     final String body = _composer.text.trim();
-    if (body.isEmpty) {
+    final int? level = _publishLevel;
+    if (body.isEmpty || level == null) {
       return;
     }
     await _run(() async {
-      await _api.createCirclePost(widget.circleId, body);
+      await widget.controller.messages.sendCirclePost(
+        circleId: widget.circleId,
+        level: level,
+        text: body,
+      );
+      if (!mounted) return;
       _composer.clear();
-      await _loadPosts();
-    });
+      setState(() => _publishLevel = null);
+      if (level != _feedLevel && level <= (_circle?.myAccessLevel ?? 0)) {
+        _selectFeedLevel(level);
+      } else if (level == _feedLevel) {
+        await _loadPosts();
+      }
+    }, success: '消息已发送');
   }
 
   Future<bool> _confirm(String title, String content, String action) async =>
@@ -248,10 +310,8 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
       case 'edit':
         final CircleView? updated = await showDialog<CircleView>(
           context: context,
-          builder: (BuildContext context) => CircleEditDialog(
-            controller: widget.controller,
-            existing: circle,
-          ),
+          builder: (BuildContext context) =>
+              CircleEditDialog(controller: widget.controller, existing: circle),
         );
         if (updated != null && mounted) {
           setState(() => _circle = updated);
@@ -259,7 +319,7 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
       case 'invite':
         await _invite();
       case 'leave':
-        if (await _confirm('退出圈子', '退出后将看不到群聊和帖子，再次加入也看不到之前的群聊消息。', '退出')) {
+        if (await _confirm('退出圈子', '退出后将失去群聊和圈内消息的访问权限。', '退出')) {
           await _run(() async {
             await _api.leaveCircle(circle.id);
             if (mounted) {
@@ -268,11 +328,7 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
           });
         }
       case 'dissolve':
-        if (await _confirm(
-          '解散圈子',
-          '解散后，群聊消息、文件、帖子和评论会从服务器永久删除，无法恢复。',
-          '解散',
-        )) {
+        if (await _confirm('解散圈子', '解散后，群聊消息、文件、帖子和评论会从服务器永久删除，无法恢复。', '解散')) {
           await _run(() async {
             await _api.dissolveCircle(circle.id);
             if (mounted) {
@@ -291,8 +347,9 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
       setState(() => _error = error.toString());
       return;
     }
-    final Set<String> memberIds =
-        _members.map((CircleMember member) => member.user.id).toSet();
+    final Set<String> memberIds = _members
+        .map((CircleMember member) => member.user.id)
+        .toSet();
     final List<FriendEntry> candidates = friends
         .where((FriendEntry friend) => !memberIds.contains(friend.user.id))
         .toList(growable: false);
@@ -326,13 +383,10 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
     if (chosen == null) {
       return;
     }
-    await _run(
-      () async {
-        await _api.addCircleMember(widget.circleId, chosen.user.id);
-        await _load(silent: true);
-      },
-      success: '已把 ${chosen.displayName} 加入圈子',
-    );
+    await _run(() async {
+      await _api.addCircleMember(widget.circleId, chosen.user.id);
+      await _load(silent: true);
+    }, success: '已把 ${chosen.displayName} 加入圈子');
   }
 
   void _openChat() {
@@ -377,12 +431,12 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
   }
 
   Widget _avatar(PublicUser user, {double radius = 20}) => UserAvatar(
-        repository: widget.controller.avatars,
-        userId: user.id,
-        avatarVersion: user.avatarVersion,
-        displayName: user.displayName,
-        radius: radius,
-      );
+    repository: widget.controller.avatars,
+    userId: user.id,
+    avatarVersion: user.avatarVersion,
+    displayName: user.displayName,
+    radius: radius,
+  );
 
   @override
   void dispose() {
@@ -412,34 +466,7 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
     if (role == null) {
       return Scaffold(
         appBar: AppBar(title: Text(circle.name)),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: <Widget>[
-            _infoCard(circle),
-            const SizedBox(height: 16),
-            if (_error != null)
-              Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-            if (circle.hasPendingRequest)
-              const FilledButton(onPressed: null, child: Text('已提交申请，等待审核'))
-            else
-              FilledButton.icon(
-                onPressed: _busy || circle.memberCount >= circle.maxMembers ? null : _join,
-                icon: const Icon(Icons.group_add),
-                label: Text(
-                  circle.memberCount >= circle.maxMembers
-                      ? '圈子已满'
-                      : circle.joinMode == CircleJoinMode.open
-                          ? '加入圈子'
-                          : '申请加入',
-                ),
-              ),
-            if (circle.joinRequestStatus == 'REJECTED')
-              const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: Text('之前的申请未通过，可以再次申请。'),
-              ),
-          ],
-        ),
+        body: _postsTab(circle, null),
       );
     }
     return DefaultTabController(
@@ -457,26 +484,32 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
               onSelected: _menu,
               itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
                 if (role.canManage) ...<PopupMenuEntry<String>>[
-                  const PopupMenuItem<String>(value: 'edit', child: Text('编辑资料')),
-                  const PopupMenuItem<String>(value: 'invite', child: Text('邀请好友')),
+                  const PopupMenuItem<String>(
+                    value: 'edit',
+                    child: Text('编辑资料'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'invite',
+                    child: Text('邀请好友'),
+                  ),
                 ],
                 if (role != CircleRole.owner)
-                  const PopupMenuItem<String>(value: 'leave', child: Text('退出圈子')),
+                  const PopupMenuItem<String>(
+                    value: 'leave',
+                    child: Text('退出圈子'),
+                  ),
                 if (role == CircleRole.owner)
-                  const PopupMenuItem<String>(value: 'dissolve', child: Text('解散圈子')),
+                  const PopupMenuItem<String>(
+                    value: 'dissolve',
+                    child: Text('解散圈子'),
+                  ),
               ],
             ),
           ],
           bottom: TabBar(
             tabs: <Widget>[
-              const Tab(text: '帖子'),
-              Tab(
-                child: Badge.count(
-                  count: _requests.length,
-                  isLabelVisible: _requests.isNotEmpty,
-                  child: Text('成员 ${_members.length}'),
-                ),
-              ),
+              const Tab(text: '消息'),
+              Tab(text: '成员 ${_members.length}'),
             ],
           ),
         ),
@@ -508,223 +541,308 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
   }
 
   Widget _infoCard(CircleView circle) => Card(
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(circle.name, style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 6),
-              if (circle.description.isNotEmpty) Text(circle.description),
-              const SizedBox(height: 8),
-              Text(
-                '${circle.memberCount}/${circle.maxMembers} 人 · '
-                '${circle.visibility.label} · ${circle.joinMode.label}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
+    child: Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(circle.name, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 6),
+          if (circle.description.isNotEmpty) Text(circle.description),
+          const SizedBox(height: 8),
+          Text(
+            '${circle.memberCount}/${circle.maxMembers} 人 · '
+            '${circle.visibility.label}',
+            style: Theme.of(context).textTheme.bodySmall,
           ),
-        ),
-      );
+        ],
+      ),
+    ),
+  );
 
-  Widget _postsTab(CircleView circle, CircleRole role) => RefreshIndicator(
-        onRefresh: _loadPosts,
-        child: ListView(
-          padding: const EdgeInsets.all(12),
-          children: <Widget>[
-            _infoCard(circle),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    TextField(
-                      controller: _composer,
-                      minLines: 2,
-                      maxLines: 6,
-                      maxLength: 4000,
-                      decoration: const InputDecoration(
-                        hintText: '分享点什么…',
-                        helperText: '帖子对圈内成员可见，不是端到端加密',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    FilledButton.icon(
-                      onPressed: _busy ? null : _publish,
-                      icon: const Icon(Icons.send),
-                      label: const Text('发布'),
-                    ),
-                  ],
-                ),
-              ),
+  Widget _postsTab(CircleView circle, CircleRole? role) => RefreshIndicator(
+    onRefresh: _loadPosts,
+    child: ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(12),
+      children: <Widget>[
+        _infoCard(circle),
+        if (role == null) ...<Widget>[
+          FilledButton.icon(
+            onPressed: _busy || circle.memberCount >= circle.maxMembers
+                ? null
+                : _join,
+            icon: const Icon(Icons.group_add),
+            label: Text(
+              circle.memberCount >= circle.maxMembers ? '圈子已满' : '加入圈子',
             ),
-            if (_posts.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: Text('还没有帖子')),
-              ),
-            for (final CirclePost post in _posts)
-              Card(
-                child: InkWell(
-                  onTap: () => _openPost(post),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            _avatar(post.author, radius: 16),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(post.author.displayName),
-                                  Text(
-                                    compactDateTime(post.createdAt),
-                                    style: Theme.of(context).textTheme.labelSmall,
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (post.author.id == _me || role.canManage)
-                              IconButton(
-                                tooltip: '删除',
-                                onPressed: _busy
-                                    ? null
-                                    : () async {
-                                        if (await _confirm('删除帖子', '帖子和它的评论都会被删除。', '删除')) {
-                                          await _run(() async {
-                                            await _api.deleteCirclePost(circle.id, post.id);
-                                            await _loadPosts();
-                                          });
-                                        }
-                                      },
-                                icon: const Icon(Icons.delete_outline),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(post.body, maxLines: 8, overflow: TextOverflow.ellipsis),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton.icon(
-                            onPressed: () => _openPost(post),
-                            icon: const Icon(Icons.mode_comment_outlined, size: 18),
-                            label: Text('评论 ${post.commentCount}'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            if (_nextCursor != null)
-              Center(
-                child: TextButton(
-                  onPressed: _loadingMore ? null : _loadMorePosts,
-                  child: Text(_loadingMore ? '正在加载…' : '加载更多'),
-                ),
-              ),
-          ],
-        ),
-      );
-
-  Widget _membersTab(CircleView circle, CircleRole role) => RefreshIndicator(
-        onRefresh: () => _load(silent: true),
-        child: ListView(
-          padding: const EdgeInsets.all(12),
-          children: <Widget>[
-            if (role.canManage) ...<Widget>[
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.tonalIcon(
-                  onPressed: _busy ? null : _invite,
-                  icon: const Icon(Icons.person_add_alt),
-                  label: const Text('邀请好友'),
-                ),
-              ),
-              if (_requests.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 12),
-                Text('加入申请', style: Theme.of(context).textTheme.titleSmall),
-                for (final CircleJoinRequestView request in _requests)
-                  Card(
-                    child: ListTile(
-                      leading: _avatar(request.user),
-                      title: Text(request.user.displayName),
-                      subtitle: Text(
-                        request.message.isEmpty ? '@${request.user.username}' : request.message,
-                      ),
-                      trailing: Wrap(
-                        spacing: 4,
-                        children: <Widget>[
-                          IconButton(
-                            tooltip: '拒绝',
-                            onPressed: _busy
-                                ? null
-                                : () => _run(() async {
-                                      await _api.respondCircleJoinRequest(
-                                        circle.id,
-                                        request.id,
-                                        approve: false,
-                                      );
-                                      await _load(silent: true);
-                                    }),
-                            icon: const Icon(Icons.close),
-                          ),
-                          IconButton.filledTonal(
-                            tooltip: '同意',
-                            onPressed: _busy
-                                ? null
-                                : () => _run(() async {
-                                      await _api.respondCircleJoinRequest(
-                                        circle.id,
-                                        request.id,
-                                        approve: true,
-                                      );
-                                      await _load(silent: true);
-                                    }),
-                            icon: const Icon(Icons.check),
-                          ),
-                        ],
-                      ),
-                    ),
+          ),
+          if (_error != null)
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+        ] else
+          _postComposer(circle),
+        if (circle.myAccessLevel > 0)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Wrap(
+              spacing: 8,
+              children: <Widget>[
+                for (int level = 0; level <= circle.myAccessLevel; level++)
+                  ChoiceChip(
+                    label: Text(circleMessageLevels[level]),
+                    selected: _feedLevel == level,
+                    onSelected: (_) => _selectFeedLevel(level),
                   ),
               ],
-              const SizedBox(height: 12),
-            ],
-            Text('成员（${_members.length}/${circle.maxMembers}）',
-                style: Theme.of(context).textTheme.titleSmall),
-            for (final CircleMember member in _members)
-              ListTile(
-                leading: _avatar(member.user),
-                title: Text(member.user.displayName),
-                subtitle: Text('@${member.user.username}'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    if (member.role != CircleRole.member)
-                      Chip(label: Text(member.role.label)),
-                    if (_canActOn(role, member))
-                      PopupMenuButton<String>(
-                        onSelected: (String action) => _memberAction(circle, member, action),
-                        itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-                          if (role == CircleRole.owner && member.role == CircleRole.member)
-                            const PopupMenuItem<String>(value: 'admin', child: Text('设为管理员')),
-                          if (role == CircleRole.owner && member.role == CircleRole.admin)
-                            const PopupMenuItem<String>(value: 'member', child: Text('取消管理员')),
-                          const PopupMenuItem<String>(value: 'remove', child: Text('移出圈子')),
-                        ],
+            ),
+          ),
+        if (_loadingPosts && _posts.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_posts.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Center(
+              child: Text(_feedLevel == 0 ? '还没有公开消息' : '此设备暂无本级消息'),
+            ),
+          ),
+        for (final CirclePost post in _posts) _postCard(circle, role, post),
+        if (_nextCursor != null)
+          Center(
+            child: TextButton(
+              onPressed: _loadingPosts || _loadingMore ? null : _loadMorePosts,
+              child: Text(_loadingMore ? '正在加载…' : '加载更多'),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _postComposer(CircleView circle) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: <Widget>[
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: DropdownButton<int>(
+              value: _publishLevel,
+              hint: const Text('选择可见范围'),
+              onChanged: _busy
+                  ? null
+                  : (int? level) {
+                      if (level != null) setState(() => _publishLevel = level);
+                    },
+              items: <DropdownMenuItem<int>>[
+                for (int level = 0; level < circleMessageLevels.length; level++)
+                  DropdownMenuItem(
+                    value: level,
+                    child: Text(circleMessageLevels[level]),
+                  ),
+              ],
+            ),
+          ),
+          TextField(
+            controller: _composer,
+            enabled: !_busy,
+            minLines: 2,
+            maxLines: 6,
+            maxLength: 4000,
+            decoration: InputDecoration(
+              hintText: '写圈子消息…',
+              helperMaxLines: 2,
+              helperText: _publishLevel == null
+                  ? null
+                  : _publishLevel! > 0
+                  ? '已获本级权限的设备可以解密'
+                  : circle.visibility == CircleVisibility.public
+                  ? '所有登录用户可见'
+                  : '圈内成员可见',
+            ),
+          ),
+          const SizedBox(height: 6),
+          FilledButton.icon(
+            onPressed: _busy || _publishLevel == null ? null : _publish,
+            icon: const Icon(Icons.send),
+            label: const Text('发送'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _postCard(
+    CircleView circle,
+    CircleRole? role,
+    CirclePost post,
+  ) => Card(
+    child: InkWell(
+      onTap: post.encrypted ? null : () => _openPost(post),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                _avatar(post.author, radius: 16),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(post.author.displayName),
+                      Text(
+                        compactDateTime(post.createdAt),
+                        style: Theme.of(context).textTheme.labelSmall,
                       ),
-                  ],
+                    ],
+                  ),
+                ),
+                if (role != null && (post.author.id == _me || role.canManage))
+                  IconButton(
+                    tooltip: '删除',
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            if (await _confirm('删除消息', '确定删除这条消息？', '删除') &&
+                                mounted) {
+                              await _run(() async {
+                                await _api.deleteCirclePost(circle.id, post.id);
+                                await _loadPosts();
+                              });
+                            }
+                          },
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (post.encrypted)
+              _encryptedMessage(post)
+            else ...<Widget>[
+              Text(post.body, maxLines: 8, overflow: TextOverflow.ellipsis),
+              if (post.accessLevel == null) const Text('仅圈内可见'),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () => _openPost(post),
+                  icon: const Icon(Icons.mode_comment_outlined, size: 18),
+                  label: Text('评论 ${post.commentCount}'),
                 ),
               ),
+            ],
           ],
         ),
+      ),
+    ),
+  );
+
+  Widget _encryptedMessage(CirclePost post) {
+    final Future<String>? content = _openedPosts[post.id];
+    if (content == null) {
+      return TextButton.icon(
+        onPressed: () => setState(() {
+          _openedPosts[post.id] = widget.controller.messages.decryptCirclePost(
+            post,
+          );
+        }),
+        icon: const Icon(Icons.lock_open_outlined),
+        label: const Text('解密消息'),
       );
+    }
+    return FutureBuilder<String>(
+      future: content,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const Text('此设备无法解密这条消息');
+        if (!snapshot.hasData) return const LinearProgressIndicator();
+        return SelectableText(snapshot.data!);
+      },
+    );
+  }
+
+  Widget _membersTab(CircleView circle, CircleRole role) => RefreshIndicator(
+    onRefresh: () => _load(silent: true),
+    child: ListView(
+      padding: const EdgeInsets.all(12),
+      children: <Widget>[
+        if (role.canManage) ...<Widget>[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonalIcon(
+              onPressed: _busy ? null : _invite,
+              icon: const Icon(Icons.person_add_alt),
+              label: const Text('邀请好友'),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        Text(
+          '成员（${_members.length}/${circle.maxMembers}）',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        for (final CircleMember member in _members)
+          ListTile(
+              onTap: !_busy &&
+                      _canActOn(role, member) &&
+                      (role == CircleRole.owner ||
+                          (member.accessLevel ?? 0) <= circle.myAccessLevel)
+                  ? () => _memberAction(circle, member, 'level')
+                  : null,
+            leading: _avatar(member.user),
+            title: Text(member.user.displayName),
+            subtitle: Text(
+              '@${member.user.username}'
+              '${member.accessLevel == null ? '' : ' · ${circleMessageLevels[member.accessLevel!]}'}',
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (member.role != CircleRole.member)
+                  Chip(label: Text(member.role.label)),
+                if (_canActOn(role, member))
+                  PopupMenuButton<String>(
+                    onSelected: (String action) =>
+                        _memberAction(circle, member, action),
+                    itemBuilder: (BuildContext context) =>
+                        <PopupMenuEntry<String>>[
+                          if (role == CircleRole.owner ||
+                              (member.accessLevel ?? 0) <= circle.myAccessLevel)
+                            const PopupMenuItem<String>(
+                              value: 'level',
+                              child: Text('设置解密等级'),
+                            ),
+                          if (role == CircleRole.owner &&
+                              member.role == CircleRole.member)
+                            const PopupMenuItem<String>(
+                              value: 'admin',
+                              child: Text('设为管理员'),
+                            ),
+                          if (role == CircleRole.owner &&
+                              member.role == CircleRole.admin)
+                            const PopupMenuItem<String>(
+                              value: 'member',
+                              child: Text('取消管理员'),
+                            ),
+                          const PopupMenuItem<String>(
+                            value: 'remove',
+                            child: Text('移出圈子'),
+                          ),
+                        ],
+                  ),
+              ],
+            ),
+          ),
+      ],
+    ),
+  );
 
   bool _canActOn(CircleRole myRole, CircleMember member) {
     if (member.user.id == _me || member.role == CircleRole.owner) {
@@ -742,6 +860,22 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
     String action,
   ) async {
     switch (action) {
+      case 'level':
+        await _run(() async {
+          final int? level = await pickCircleAccessLevel(
+            context,
+            memberName: member.user.displayName,
+            currentLevel: member.accessLevel ?? 0,
+            maxLevel: circle.myAccessLevel,
+          );
+          if (level == null || !mounted) return;
+          await _api.setCircleMemberAccessLevel(
+            circle.id,
+            member.user.id,
+            level,
+          );
+          if (mounted) await _load(silent: true);
+        });
       case 'admin':
       case 'member':
         await _run(() async {
@@ -766,3 +900,33 @@ final class _CircleDetailScreenState extends State<CircleDetailScreen> {
     }
   }
 }
+
+Future<int?> pickCircleAccessLevel(
+  BuildContext context, {
+  required String memberName,
+  required int currentLevel,
+  required int maxLevel,
+}) => showDialog<int>(
+  context: context,
+  builder: (dialogContext) => SimpleDialog(
+    title: Text('设置 $memberName 的解密等级'),
+    children: <Widget>[
+      for (int level = 0; level <= maxLevel; level++)
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(dialogContext, level),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(level == 0 ? '仅公开消息' : circleMessageLevels[level]),
+              ),
+              if (level == currentLevel) const Icon(Icons.check),
+            ],
+          ),
+        ),
+      SimpleDialogOption(
+        onPressed: () => Navigator.pop(dialogContext),
+        child: const Text('取消'),
+      ),
+    ],
+  ),
+);

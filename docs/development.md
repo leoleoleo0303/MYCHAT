@@ -73,6 +73,29 @@ Windows/Linux 构建细节和桌面端能力差异见 `apps/client/tool/PLATFORM
 
 Push 只有通用“收到一条新消息”文案和 ID 元数据，不含消息正文、文件名、密钥或密文。
 
+## 自动化测试
+
+```powershell
+Set-Location .\apps\client
+flutter test --no-pub test/app_config_test.dart test/message_payload_test.dart test/e2ee_file_test.dart
+
+# 端到端：用客户端服务层对真实服务端跑注册、好友、加密文字/文件/位置、
+# 引用回复、撤回、已读回执、实时事件和 token 轮换（会在目标服务器上创建测试账号）
+flutter test --no-pub test/live_server_test.dart `
+  --dart-define=LIVE_SERVER=true `
+  --dart-define=API_BASE_URL=http://localhost:3000/api
+```
+
+## Windows 构建注意
+
+- 没开 Windows"开发者模式"时，Flutter 无法创建插件符号链接（`Building with plugins requires symlink support`）。先运行 `flutter pub get`，失败后执行 `powershell -File tools\link-flutter-plugins.ps1` 用目录联接代替，再重新 `flutter pub get` 即可构建。
+- `firebase_core` 的 Windows 插件静态链接 Firebase C++ SDK 14.1.0，它用较新的 MSVC STL 编译。Visual Studio 2022 17.13（MSVC 14.43）链接时报 `__std_find_first_of_trivial_pos_1` 未解析，需要升级到 17.14 或更新版本。
+- 中文 Windows 上 `windows/CMakeLists.txt` 已加 `/utf-8`，否则插件源码触发 C4819 并被 `/WX` 当成错误。
+
+## Android 构建注意
+
+本机网络到 Maven Central / Google Maven 的 Java TLS 握手会偶发中断。工作区的 `GRADLE_USER_HOME`（`.cache\gradle\gradle.properties`，不入库）里配置了本机代理和下载重试；换网络后按需修改。
+
 ## 建议人工验证场景
 
 - 两个账号完成普通好友申请和二维码邀请。
@@ -86,6 +109,10 @@ Push 只有通用“收到一条新消息”文案和 ID 元数据，不含消�
 - 通话中任一方挂断、拒接、45 秒未接、对方忙线、网络断开时，双方通话界面都自动关闭。
 - 发送图片和视频，对方能预览和播放；Windows/Linux 端视频改为保存。
 - 用真实 AI 服务商分别测试关闭、审核发送、自动发送、意图说明、AI 生图和素材库；双方都开自动发送时不会互相无限回复。
+- 发送位置：首次弹出系统定位权限；对方收到位置卡片并能用高德地图打开；关闭系统定位时给出"去设置"。
+- 引用回复显示引用内容；原消息被撤回后引用处显示"引用的消息已撤回"。
+- 2 分钟内撤回：双方实时显示"撤回了一条消息"，未读数随之减少；超过 2 分钟提示不能撤回。
+- 好友申请、接受、删除无需手动刷新即可在对方各设备上出现；服务端重启后客户端自动重连并补拉消息。
 - 圈子：公开/私密、直接加入/审核加入、群聊加解密、帖子评论、移出成员后立即无法读取。
 
 ## 数据库升级

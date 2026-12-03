@@ -11,6 +11,8 @@ import '../models/auth_models.dart';
 import '../models/friend_models.dart';
 import '../models/user_models.dart';
 import '../state/app_controller.dart';
+import '../widgets/backup_widgets.dart';
+import '../widgets/cipher_widgets.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/user_avatar.dart';
 import 'ai_settings_screen.dart';
@@ -284,59 +286,87 @@ final class _ProfileScreenState extends State<ProfileScreen> {
         children: <Widget>[
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
+              padding: const EdgeInsets.all(18),
+              child: Row(
                 children: <Widget>[
                   Stack(
-                    alignment: Alignment.bottomRight,
+                    clipBehavior: Clip.none,
                     children: <Widget>[
                       UserAvatar(
                         repository: widget.controller.avatars,
                         userId: session.user.id,
                         avatarVersion: session.user.avatarVersion,
                         displayName: session.user.displayName,
-                        radius: 48,
+                        radius: 34,
                       ),
-                      IconButton.filled(
-                        tooltip: '选择头像',
-                        onPressed: _avatarBusy ? null : _pickAvatar,
-                        icon: const Icon(Icons.photo_camera_outlined),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    session.user.displayName,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  Text('@${session.user.username}'),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 8,
-                    children: <Widget>[
-                      TextButton.icon(
-                        onPressed: _avatarBusy ? null : _pickAvatar,
-                        icon: const Icon(Icons.image_outlined),
-                        label: const Text('更换头像'),
-                      ),
-                      if (session.user.avatarVersion != null)
-                        TextButton.icon(
-                          onPressed: _avatarBusy ? null : _deleteAvatar,
-                          icon: const Icon(Icons.delete_outline),
-                          label: const Text('删除头像'),
+                      Positioned(
+                        right: -8,
+                        bottom: -8,
+                        child: IconButton.filled(
+                          tooltip: '更换头像',
+                          iconSize: 16,
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _avatarBusy ? null : _pickAvatar,
+                          icon: const Icon(Icons.photo_camera_outlined),
                         ),
+                      ),
                     ],
+                  ),
+                  const SizedBox(width: 18),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          session.user.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '账号：${session.user.username}',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                        if (session.user.avatarVersion != null)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(0, 30),
+                            ),
+                            onPressed: _avatarBusy ? null : _deleteAvatar,
+                            child: const Text('删除头像'),
+                          ),
+                      ],
+                    ),
+                  ),
+                  IconButton.filledTonal(
+                    tooltip: '我的好友二维码',
+                    onPressed: _inviteBusy ? null : _showFriendInvite,
+                    icon: _inviteBusy
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.qr_code_2),
                   ),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 12),
-          FilledButton.tonalIcon(
-            onPressed: _inviteBusy ? null : _showFriendInvite,
-            icon: const Icon(Icons.qr_code_2),
-            label: Text(_inviteBusy ? '正在创建邀请…' : '显示我的好友二维码'),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.key_outlined),
+              title: const Text('解码工具'),
+              subtitle: const Text('Base64、Hex、ROT13、摩斯码、倒序、口令解密'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showDecodeTool(context),
+            ),
           ),
           const SizedBox(height: 12),
           Card(
@@ -381,6 +411,8 @@ final class _ProfileScreenState extends State<ProfileScreen> {
               },
             ),
           ),
+          const SizedBox(height: 12),
+          BackupCard(controller: widget.controller),
           const SizedBox(height: 18),
           Text('设备', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 6),

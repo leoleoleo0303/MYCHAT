@@ -7,11 +7,14 @@ import 'package:uuid/uuid.dart';
 
 import '../config/app_config.dart';
 import '../models/auth_models.dart';
+import '../models/circle_models.dart';
 import '../models/json_helpers.dart';
 import '../models/message_models.dart';
 import '../models/user_models.dart';
 import 'api_client.dart';
+import 'cipher_codec.dart';
 import 'e2ee_service.dart';
+import 'message_archive.dart';
 import 'secure_storage_service.dart';
 
 final class MessageService {
@@ -28,6 +31,9 @@ final class MessageService {
   final E2eeService _e2ee;
   final Uuid _uuid = const Uuid();
 
+  /// Encrypted local copy of what this device decrypts; set while signed in.
+  MessageArchive? archive;
+
   // Decrypted media for inline previews, newest last. Bounded so a long chat
   // full of photos cannot exhaust memory.
   static const int _cacheBudgetBytes = 64 * 1024 * 1024;
@@ -41,6 +47,7 @@ final class MessageService {
     required String conversationId,
     required String text,
     bool ai = false,
+    ReplyReference? reply,
   }) async {
     final Uint8List encoded = Uint8List.fromList(utf8.encode(text));
     if (encoded.isEmpty) {
@@ -55,12 +62,139 @@ final class MessageService {
       'text': text,
       'sentAt': DateTime.now().toUtc().toIso8601String(),
       if (ai) 'ai': true,
+      if (reply != null) 'reply': reply.toJson(),
     };
     return _sendPayload(
       conversationId: conversationId,
       kind: MessageKind.text,
       payload: payload,
     );
+  }
+
+  /// Shares a point. It uses the TEXT wire kind, so the server only sees an
+  /// ordinary encrypted message.
+  Future<MessageView> sendLocation({
+    required String conversationId,
+    required double latitude,
+    required double longitude,
+    double? accuracyMeters,
+    String? label,
+  }) {
+    final String? trimmed = label?.trim();
+    final LocationPayload location = LocationPayload(
+      latitude: latitude,
+      longitude: longitude,
+      accuracyMeters: accuracyMeters,
+      label: trimmed == null || trimmed.isEmpty
+          ? null
+          : trimmed.substring(
+              0,
+              trimmed.length.clamp(0, LocationPayload.maxLabelLength),
+            ),
+      sentAt: DateTime.now().toUtc(),
+    );
+    return _sendPayload(
+      conversationId: conversationId,
+      kind: MessageKind.text,
+      payload: location.toJson(),
+    );
+  }
+
+  /// Withdraws one of the caller's messages (within [MessageView.recallWindow]).
+  Future<RecallResult> recall(String messageId) async {
+    final RecallResult result = await _api.recallMessage(messageId);
+    unawaited(
+      archive?.markRecalled(result.conversationId, result.id, result.recalledAt),
+    );
+    return result;
+  }
+
+  /// Sends [plainText] encoded with [scheme]; both sides see the encoded form
+  /// until they decode it.
+  Future<MessageView> sendCipher({
+    required String conversationId,
+    required CipherScheme scheme,
+    required String plainText,
+    String? password,
+    String? hint,
+  }) async {
+    if (plainText.trim().isEmpty) {
+      throw const FormatException('消息不能为空');
+    }
+    final String data = await CipherCodec.encode(scheme, plainText, password: password);
+    final CipherPayload payload = CipherPayload(
+      scheme: scheme.wire,
+      data: data,
+      hint: hint,
+      sentAt: DateTime.now().toUtc(),
+    );
+    if (utf8.encode(jsonEncode(payload.toJson())).length > 64 * 1024) {
+      throw const FormatException('密文过长');
+    }
+    return _sendPayload(
+      conversationId: conversationId,
+      kind: MessageKind.text,
+      payload: payload.toJson(),
+    );
+  }
+
+  /// Re-encrypts an own text message with [newText] for every active device.
+  /// The quote (if any) is kept; the original clientMessageId is reused so
+  /// the signature still binds to the same message.
+  Future<MessageView> editText({
+    required MessageView message,
+    required DecryptedMessage original,
+    required String newText,
+  }) async {
+    final Uint8List encoded = Uint8List.fromList(utf8.encode(newText));
+    if (newText.trim().isEmpty) {
+      throw const FormatException('消息不能为空');
+    }
+    if (encoded.length > AppConfig.maxTextUtf8Bytes) {
+      throw const FormatException('文字消息 UTF-8 编码后不能超过 16 KiB');
+    }
+    final ({SessionData session, DeviceIdentity identity}) context =
+        await _currentCryptoContext();
+    final JsonMap payload = <String, dynamic>{
+      'v': 1,
+      'type': 'text',
+      'text': newText,
+      'sentAt': DateTime.now().toUtc().toIso8601String(),
+      if (original.ai) 'ai': true,
+      if (original.reply != null) 'reply': original.reply!.toJson(),
+    };
+    for (int attempt = 0; attempt < 2; attempt += 1) {
+      final List<DeviceBundle> devices =
+          await _api.getConversationDevices(message.conversationId);
+      final SendMessageRequest request = await _e2ee.encryptMessage(
+        clientMessageId: message.clientMessageId,
+        conversationId: message.conversationId,
+        senderDeviceId: context.session.device.id,
+        kind: MessageKind.text,
+        plaintext: payload,
+        recipients: devices,
+        identity: context.identity,
+      );
+      try {
+        return await _api.editMessage(message.id, request);
+      } on ApiException catch (error) {
+        if (attempt == 0 && error.isEnvelopeRace) {
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw StateError('编辑重试状态异常');
+  }
+
+  Future<void> delete(String messageId, {required bool forEveryone}) async {
+    await _api.deleteMessage(messageId, forEveryone: forEveryone);
+    unawaited(archive?.removeLoaded(messageId));
+  }
+
+  Future<void> clearConversation(String conversationId) async {
+    await _api.clearConversation(conversationId);
+    unawaited(archive?.clearConversation(conversationId));
   }
 
   /// [mimeType] defaults from the file name; images and videos get inline
@@ -103,6 +237,7 @@ final class MessageService {
     );
     // The sender already has the plaintext; seed the preview cache.
     _remember(uploaded.id, plaintext);
+    unawaited(_archiveFile(filePayload, plaintext));
     return _sendPayload(
       conversationId: conversationId,
       kind: MessageKind.file,
@@ -130,6 +265,11 @@ final class MessageService {
   }
 
   Future<Uint8List> _downloadAndDecrypt(FileMessagePayload payload) async {
+    final Uint8List? local = await _readArchivedFile(payload);
+    if (local != null) {
+      _remember(payload.fileId, local);
+      return local;
+    }
     final Uint8List ciphertext =
         await _api.downloadCiphertext(payload.fileId);
     if (ciphertext.length != payload.cipherSize) {
@@ -147,7 +287,24 @@ final class MessageService {
       throw const FormatException('解密后的文件长度不匹配');
     }
     _remember(payload.fileId, plaintext);
+    unawaited(_archiveFile(payload, plaintext));
     return plaintext;
+  }
+
+  Future<Uint8List?> _readArchivedFile(FileMessagePayload payload) async {
+    try {
+      return await archive?.readFile(payload);
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> _archiveFile(FileMessagePayload payload, Uint8List bytes) async {
+    try {
+      await archive?.writeFile(payload, bytes);
+    } on Object {
+      // The local copy is a convenience; the server still has the file.
+    }
   }
 
   void _remember(String fileId, Uint8List bytes) {
@@ -169,6 +326,7 @@ final class MessageService {
   void clearCache() {
     _decryptedFiles.clear();
     _cachedBytes = 0;
+    _previews.clear();
   }
 
   Future<String?> saveDecrypted(FileMessagePayload payload, Uint8List bytes) =>
@@ -221,14 +379,133 @@ final class MessageService {
         status: MessageReceiptStatus.read,
       );
 
+  /// Decrypts [message] and keeps a copy in the local archive. Messages
+  /// this device cannot decrypt (sent before it existed, for example) come
+  /// from the archive when a restored backup has them.
   Future<DecryptedMessage> decrypt(MessageView message) async {
+    final MessageArchive? local = archive;
+    if (message.recalled) {
+      if (local != null) {
+        unawaited(
+          local.markRecalled(message.conversationId, message.id, message.recalledAt!),
+        );
+      }
+      return const DecryptedMessage.unavailable();
+    }
     final ({SessionData session, DeviceIdentity identity}) context =
         await _currentCryptoContext();
-    return _e2ee.decryptMessage(
+    DecryptedMessage decrypted = await _e2ee.decryptMessage(
       message: message,
       currentDeviceId: context.session.device.id,
       identity: context.identity,
     );
+    if (decrypted.decryptable) {
+      if (local != null) {
+        unawaited(local.record(message, decrypted).catchError((Object _) {}));
+      }
+    } else if (local != null) {
+      try {
+        decrypted = await local.lookup(message) ?? decrypted;
+      } on Object {
+        // Fall back to "cannot decrypt".
+      }
+    }
+    if (decrypted.decryptable) {
+      _rememberPreview(message.id, decrypted.previewText);
+    }
+    return decrypted;
+  }
+
+  Future<void> sendCirclePost({
+    required String circleId,
+    required int level,
+    required String text,
+  }) async {
+    if (level == 0) {
+      await _api.createCirclePost(circleId, text, makePublic: true);
+      return;
+    }
+    final context = await _currentCryptoContext();
+    for (int attempt = 0; ; attempt++) {
+      final List<DeviceBundle> devices = await _api.getCirclePostDevices(circleId, level);
+      if (devices.isEmpty) throw StateError('这个等级暂时没有可用的接收设备');
+      final SendMessageRequest message = await _e2ee.encryptMessage(
+        clientMessageId: _uuid.v4(),
+        conversationId: circleMessageContext(circleId, level),
+        senderDeviceId: context.session.device.id,
+        kind: MessageKind.text,
+        plaintext: <String, dynamic>{
+          'v': 1,
+          'type': 'text',
+          'sentAt': DateTime.now().toUtc().toIso8601String(),
+          'text': text,
+        },
+        recipients: devices,
+        identity: context.identity,
+      );
+      try {
+        await _api.sendEncryptedCirclePost(circleId, level, message);
+        return;
+      } on ApiException catch (error) {
+        if (attempt != 0 || !error.isEnvelopeRace) rethrow;
+      }
+    }
+  }
+
+  Future<String> decryptCirclePost(CirclePost post) async {
+    final MessageView? message = post.secureMessage;
+    final int? level = post.accessLevel;
+    if (message == null || level == null || level <= 0 ||
+        message.conversationId != circleMessageContext(post.circleId, level) ||
+        message.clientMessageId != post.id ||
+        message.senderUserId != post.author.id ||
+        message.senderDevice.userId != post.author.id) {
+      throw StateError('消息身份或等级校验失败');
+    }
+    final context = await _currentCryptoContext();
+    final DecryptedMessage result = await _e2ee.decryptMessage(
+      message: message, currentDeviceId: context.session.device.id, identity: context.identity,
+    );
+    final String? text = result.text;
+    if (text == null) throw StateError('此设备无法解密这条消息');
+    return text;
+  }
+
+  // One-line plaintext previews for the conversation list, kept only in
+  // memory on this device.
+  static const int _maxPreviews = 500;
+  final Map<String, String> _previews = <String, String>{};
+
+  void _rememberPreview(String messageId, String text) {
+    _previews.remove(messageId);
+    _previews[messageId] = text;
+    while (_previews.length > _maxPreviews) {
+      _previews.remove(_previews.keys.first);
+    }
+  }
+
+  String? previewFor(String messageId) => _previews[messageId];
+
+  void forgetPreview(String messageId) => _previews.remove(messageId);
+
+  /// Decrypts the newest message of a conversation for its list preview.
+  /// Returns null when it cannot be decrypted on this device.
+  Future<String?> loadPreview(String conversationId, String messageId) async {
+    final String? cached = _previews[messageId];
+    if (cached != null) {
+      return cached;
+    }
+    final MessagePage page =
+        await _api.getMessages(conversationId: conversationId, limit: 1);
+    if (page.items.isEmpty) {
+      return null;
+    }
+    final MessageView latest = page.items.first;
+    if (latest.recalled) {
+      return null;
+    }
+    final DecryptedMessage decrypted = await decrypt(latest);
+    return decrypted.decryptable ? decrypted.previewText : null;
   }
 
   Future<String?> downloadDecryptAndSave(FileMessagePayload payload) async =>

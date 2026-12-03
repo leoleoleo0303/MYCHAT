@@ -11,8 +11,10 @@ import '../models/conversation_models.dart';
 import '../models/friend_models.dart';
 import '../models/json_helpers.dart';
 import '../models/message_models.dart';
+import '../models/short_video_models.dart';
 import '../models/user_models.dart';
 import 'secure_storage_service.dart';
+import 'short_video_upload.dart';
 
 typedef SessionChanged = void Function(SessionData? session);
 
@@ -116,6 +118,24 @@ final class ApiClient {
 
   Future<void> logout() async {
     await _request('POST', '/auth/logout');
+  }
+
+  /// True when [password] is the signed-in user's password (server answers
+  /// 204, or 403 for a wrong password).
+  Future<bool> verifyPassword(String password) async {
+    try {
+      await _request(
+        'POST',
+        '/auth/verify-password',
+        body: <String, dynamic>{'password': password},
+      );
+      return true;
+    } on ApiException catch (error) {
+      if (error.statusCode == 403) {
+        return false;
+      }
+      rethrow;
+    }
   }
 
   Future<UserProfile> getMe() async {
@@ -404,12 +424,14 @@ final class ApiClient {
     String circleId, {
     String? cursor,
     int limit = 20,
+    int level = 0,
   }) async {
     final Object? value = await _request(
       'GET',
       '/circles/$circleId/posts',
       query: <String, String>{
         'limit': '$limit',
+        'level': '$level',
         if (cursor != null) 'cursor': cursor,
       },
     );
@@ -419,13 +441,45 @@ final class ApiClient {
     );
   }
 
-  Future<CirclePost> createCirclePost(String circleId, String body) async {
+  Future<CirclePost> createCirclePost(
+    String circleId,
+    String body, {
+    bool makePublic = false,
+  }) async {
     final Object? value = await _request(
       'POST',
       '/circles/$circleId/posts',
-      body: <String, dynamic>{'body': body.trim()},
+      body: <String, dynamic>{'body': body.trim(), if (makePublic) 'level': 0},
     );
     return CirclePost.fromJson(requireJsonMap(value));
+  }
+
+  Future<List<DeviceBundle>> getCirclePostDevices(String circleId, int level) async {
+    final Object? value = await _request(
+      'GET', '/circles/$circleId/post-devices',
+      query: <String, String>{'level': '$level'},
+    );
+    return parseObjectList<DeviceBundle>(value, DeviceBundle.fromJson);
+  }
+
+  Future<void> sendEncryptedCirclePost(String circleId, int level, SendMessageRequest message) async {
+    await _request(
+      'POST', '/circles/$circleId/encrypted-posts',
+      body: <String, dynamic>{
+        'id': message.clientMessageId,
+        'level': level,
+        'encryptedPayload': message.encryptedPayload,
+        'signature': message.signature,
+        'envelopes': message.envelopes.map((envelope) => envelope.toJson()).toList(),
+      },
+    );
+  }
+
+  Future<void> setCircleMemberAccessLevel(String circleId, String userId, int level) async {
+    await _request(
+      'PATCH', '/circles/$circleId/members/$userId/access-level',
+      body: <String, dynamic>{'level': level},
+    );
   }
 
   Future<void> deleteCirclePost(String circleId, String postId) async {
@@ -485,6 +539,46 @@ final class ApiClient {
       body: request.toJson(),
     );
     return MessageView.fromJson(requireJsonMap(value));
+  }
+
+  Future<RecallResult> recallMessage(String messageId) async {
+    final Object? value = await _request('POST', '/messages/$messageId/recall');
+    return RecallResult.fromJson(requireJsonMap(value));
+  }
+
+  /// Replaces the ciphertext of an own TEXT message (same clientMessageId).
+  Future<MessageView> editMessage(String messageId, SendMessageRequest request) async {
+    final JsonMap full = request.toJson();
+    final Object? value = await _request(
+      'PUT',
+      '/messages/$messageId',
+      body: <String, dynamic>{
+        'encryptedPayload': full['encryptedPayload'],
+        'signature': full['signature'],
+        'protocolVersion': full['protocolVersion'],
+        'envelopes': full['envelopes'],
+      },
+    );
+    return MessageView.fromJson(requireJsonMap(value));
+  }
+
+  /// [forEveryone] erases an own message for all members; otherwise the
+  /// message is hidden on all of the caller's devices only.
+  Future<void> deleteMessage(String messageId, {required bool forEveryone}) async {
+    await _request(
+      'DELETE',
+      '/messages/$messageId',
+      query: <String, String>{'scope': forEveryone ? 'all' : 'me'},
+    );
+  }
+
+  /// Hides the whole history of [conversationId] for the caller.
+  Future<void> clearConversation(String conversationId) async {
+    await _request(
+      'POST',
+      '/messages/clear',
+      body: <String, dynamic>{'conversationId': conversationId},
+    );
   }
 
   Future<MessagePage> getMessages({
@@ -679,6 +773,117 @@ final class ApiClient {
     );
   }
 
+  Future<({List<ShortVideoItem> items, int? nextOffset, String snapshot})>
+      getShortVideos({
+    required ShortVideoFeedMode mode,
+    String query = '',
+    String keywords = '',
+    int offset = 0,
+    String? snapshot,
+  }) async {
+    final JsonMap json = requireJsonMap(await _request(
+      'GET',
+      '/short-videos',
+      query: <String, String>{
+        'mode': mode.name,
+        'offset': '$offset',
+        if (query.isNotEmpty) 'q': query,
+        if (keywords.isNotEmpty) 'keywords': keywords,
+        if (snapshot != null) 'snapshot': snapshot,
+      },
+    ));
+    return (
+      items: parseObjectList(json['items'], ShortVideoItem.fromJson),
+      nextOffset: optionalInt(json, 'nextOffset'),
+      snapshot: requireString(json, 'snapshot'),
+    );
+  }
+
+  Future<Uri> shortVideoPlaybackUri(String id) async {
+    final JsonMap json = requireJsonMap(await _request(
+      'GET',
+      '/short-videos/$id/playback',
+    ));
+    return _uri('/short-videos/$id/media', <String, String>{
+      'token': requireString(json, 'token'),
+    });
+  }
+
+  Future<void> uploadShortVideo({
+    required String id,
+    required ShortVideoUpload video,
+    required String caption,
+    required String tags,
+    required void Function(double) onProgress,
+  }) async {
+    Future<http.Response> send() => video.send(
+      client: _http,
+      uri: _uri('/short-videos'),
+      token: _requiredAccessToken(),
+      fields: <String, String>{'id': id, 'caption': caption, 'tags': tags},
+      onProgress: onProgress,
+    );
+    try {
+      final SessionData? current = _session;
+      if (current != null && current.accessTokenExpiresAt.difference(DateTime.now()) <
+          const Duration(seconds: 30)) {
+        await _refreshOnce();
+      }
+      http.Response response = await send();
+      if (response.statusCode == 401 && await _refreshOnce()) {
+        onProgress(0);
+        response = await send();
+      }
+      _decodeResponse(response);
+    } on ApiException {
+      rethrow;
+    } on Object catch (error) {
+      throw ApiException(0, _networkMessage(error));
+    }
+  }
+
+  Future<void> setShortVideoLike(String id, bool enabled) =>
+      _setShortVideoToggle('/short-videos/$id/like', enabled);
+
+  Future<void> setShortVideoSaved(String id, bool enabled) =>
+      _setShortVideoToggle('/short-videos/$id/save', enabled);
+
+  Future<void> setShortVideoFollow(String authorId, bool enabled) =>
+      _setShortVideoToggle('/short-videos/authors/$authorId/follow', enabled);
+
+  Future<void> _setShortVideoToggle(String path, bool enabled) async {
+    await _request('PUT', path, body: <String, dynamic>{'enabled': enabled});
+  }
+
+  Future<void> recordShortVideoWatch(String id, int milestone) async {
+    await _request(
+      'PUT',
+      '/short-videos/$id/watch',
+      body: <String, dynamic>{'milestone': milestone},
+    );
+  }
+
+  Future<({List<ShortVideoComment> items, int? nextOffset})>
+      getShortVideoComments(String id, int offset) async {
+    final JsonMap json = requireJsonMap(await _request(
+      'GET',
+      '/short-videos/$id/comments',
+      query: <String, String>{'offset': '$offset'},
+    ));
+    return (
+      items: parseObjectList(json['items'], ShortVideoComment.fromJson),
+      nextOffset: optionalInt(json, 'nextOffset'),
+    );
+  }
+
+  Future<ShortVideoComment> addShortVideoComment(String id, String body) async {
+    return ShortVideoComment.fromJson(requireJsonMap(await _request(
+      'POST',
+      '/short-videos/$id/comments',
+      body: <String, dynamic>{'body': body},
+    )));
+  }
+
   Future<Object?> _request(
     String method,
     String path, {
@@ -757,8 +962,8 @@ final class ApiClient {
         ..files.add(
           http.MultipartFile.fromBytes(fieldName, bytes, filename: '$fieldName.bin'),
         );
-      final http.StreamedResponse streamed = await _http.send(request);
-      return http.Response.fromStream(streamed);
+      final http.StreamedResponse response = await _http.send(request);
+      return http.Response.fromStream(response);
     } on ApiException {
       rethrow;
     } on Object catch (error) {

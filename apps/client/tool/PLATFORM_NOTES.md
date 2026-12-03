@@ -23,6 +23,9 @@ powershell -ExecutionPolicy Bypass -File .\apps\client\tool\bootstrap_platforms.
 | 音频/视频通话 | ✓ | ✓ | ✓ | ✓ | ✓ |
 | 扫码加好友 | ✓ | ✓ | ✓ | 粘贴邀请链接 | 粘贴邀请链接 |
 | 离线 Push | FCM | APNs | Web Push | 无 | 无 |
+| 发送位置 | ✓ | ✓ | ✓（需 HTTPS） | ✓（需在系统"隐私→位置"中开启） | ✓（需 GeoClue2） |
+
+定位只在用户点"位置"时获取一次。Android 申请 `ACCESS_FINE/COARSE_LOCATION`，iOS 使用 `NSLocationWhenInUseUsageDescription`，Web 需要页面响应头 `Permissions-Policy: geolocation=(self)`（Caddyfile 和 `deploy/templates/mywechat-chat.conf` 已配置）。
 
 `firebase_messaging` 和 `mobile_scanner` 没有 Windows/Linux 实现，客户端在桌面端自动关闭 Push，并把扫码按钮换成“粘贴邀请链接”。对方在“我的 → 显示我的好友二维码”弹窗里点“复制邀请链接”发给桌面端即可。桌面端在线时仍通过 WebSocket 实时收消息和来电。
 

@@ -6,6 +6,7 @@ import {
   Device,
   Message,
   MessageEnvelope,
+  MessageHide,
   MessageReceipt,
 } from '../database/entities';
 import { PushModule } from '../push/push.module';
@@ -21,6 +22,7 @@ import { MessagesService } from './messages.service';
       Device,
       Message,
       MessageEnvelope,
+      MessageHide,
       MessageReceipt,
     ]),
     PushModule,

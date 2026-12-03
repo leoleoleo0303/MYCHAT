@@ -6,12 +6,14 @@ import {
   Friendship,
   User,
 } from '../database/entities';
+import { RealtimePublisherModule } from '../realtime/realtime-publisher.module';
 import { FriendsController } from './friends.controller';
 import { FriendsService } from './friends.service';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Friendship, FriendRemark, FriendInvite, User]),
+    RealtimePublisherModule,
   ],
   controllers: [FriendsController],
   providers: [FriendsService],

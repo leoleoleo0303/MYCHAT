@@ -4,4 +4,7 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Debug builds may talk to a local http:// API (10.0.2.2 or a LAN IP).
+         Release builds keep Android's default HTTPS-only policy. -->
+    <application android:usesCleartextTraffic="true"/>
 </manifest>

@@ -10,6 +10,7 @@ import '../models/message_models.dart';
 import '../services/ai_assistant_service.dart';
 import '../services/ai_client.dart';
 import '../state/app_controller.dart';
+import '../widgets/ai_config_dialogs.dart';
 import '../widgets/common_widgets.dart';
 
 final class AiSettingsScreen extends StatefulWidget {
@@ -159,6 +160,18 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
     }
   }
 
+  Future<void> _import() async {
+    if (await showAiImportDialog(context, _ai) && mounted) {
+      await _load();
+      if (mounted) {
+        setState(() {
+          _message = '已导入并保存。启用 AI 助手后可用于会话代回复';
+          _messageIsError = false;
+        });
+      }
+    }
+  }
+
   Future<void> _addMedia() async {
     final FilePickerResult? result = await FilePicker.pickFiles(
       type: FileType.media,
@@ -215,7 +228,6 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
           decoration: const InputDecoration(
             hintText: '例如：我家猫咪打哈欠的照片，适合表示困了、晚安',
             helperText: 'AI 只看这段描述来决定什么时候发它',
-            border: OutlineInputBorder(),
           ),
         ),
         actions: <Widget>[
@@ -257,7 +269,21 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final AiProviderPreset preset = AiProviderPreset.byId(_providerId);
     return Scaffold(
-      appBar: AppBar(title: const Text('AI 助手')),
+      appBar: AppBar(
+        title: const Text('AI 助手'),
+        actions: <Widget>[
+          IconButton(
+            tooltip: '导入配置',
+            onPressed: _loading ? null : _import,
+            icon: const Icon(Icons.download_outlined),
+          ),
+          IconButton(
+            tooltip: '导出配置',
+            onPressed: _loading ? null : () => showAiExportDialog(context, _draft()),
+            icon: const Icon(Icons.upload_outlined),
+          ),
+        ],
+      ),
       body: _loading
           ? const LoadingView(label: '正在读取本机设置')
           : Form(
@@ -271,7 +297,7 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
                       padding: EdgeInsets.all(12),
                       child: Text(
                         '隐私说明：AI 需要读取解密后的聊天内容。启用后，相关会话的消息会从这台设备'
-                        '直接发送给你选择的 AI 服务商处理，不经过 MyWechat 服务器。'
+                        '直接发送给你选择的 AI 服务商处理，不经过 MYChat 服务器。'
                         'API Key、设置、意图说明和素材库只保存在这台设备上，换设备需要重新设置。'
                         '对方发给你的内容也会被发送给 AI 服务商，请确认对方可以接受。',
                       ),
@@ -297,7 +323,6 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     initialValue: _providerId,
                     decoration: const InputDecoration(
                       labelText: '服务商',
-                      border: OutlineInputBorder(),
                     ),
                     items: AiProviderPreset.all
                         .map(
@@ -325,7 +350,6 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     decoration: const InputDecoration(
                       labelText: '接口地址（OpenAI 兼容）',
                       hintText: 'https://api.openai.com/v1',
-                      border: OutlineInputBorder(),
                     ),
                     validator: (String? value) => !_enabled &&
                             (value == null || value.trim().isEmpty)
@@ -340,7 +364,6 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     enableSuggestions: false,
                     decoration: InputDecoration(
                       labelText: preset.requiresApiKey ? 'API Key' : 'API Key（可留空）',
-                      border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
                         tooltip: _showKey ? '隐藏' : '显示',
                         onPressed: () => setState(() => _showKey = !_showKey),
@@ -359,7 +382,6 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     decoration: const InputDecoration(
                       labelText: '聊天模型',
                       helperText: '模型名称以服务商文档为准，可以直接修改',
-                      border: OutlineInputBorder(),
                     ),
                     validator: (String? value) =>
                         _enabled && (value == null || value.trim().isEmpty)
@@ -372,7 +394,6 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     decoration: const InputDecoration(
                       labelText: '图片模型（可留空）',
                       helperText: '留空则不使用 AI 生成图片',
-                      border: OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -384,7 +405,6 @@ final class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     decoration: const InputDecoration(
                       labelText: '回复风格',
                       helperText: '告诉 AI 用什么语气、注意什么',
-                      border: OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 8),

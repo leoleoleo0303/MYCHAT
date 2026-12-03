@@ -11,10 +11,30 @@ final class AppConfig {
     'REALTIME_URL',
   );
 
+  static const String _definedRealtimePath = String.fromEnvironment(
+    'REALTIME_PATH',
+  );
+
   static final String apiBaseUrl = _withoutTrailingSlash(_definedApiBase);
+
+  /// Socket.IO namespace URL (`<origin>/realtime`).
   static final String realtimeUrl = _definedRealtimeUrl.trim().isNotEmpty
       ? _withoutTrailingSlash(_definedRealtimeUrl.trim())
       : '${_apiOrigin(apiBaseUrl)}/realtime';
+
+  /// Engine.IO HTTP path. Follows the API's path prefix, so
+  /// `https://host/chat/api` uses `/chat/socket.io` behind a reverse proxy.
+  static final String realtimePath = _definedRealtimePath.trim().isNotEmpty
+      ? _definedRealtimePath.trim()
+      : socketPathForApiBase(apiBaseUrl);
+
+  @visibleForTesting
+  static String socketPathForApiBase(String apiBase) {
+    final String path = Uri.parse(apiBase).path.replaceFirst(RegExp(r'/+$'), '');
+    final String prefix =
+        path.endsWith('/api') ? path.substring(0, path.length - 4) : '';
+    return '$prefix/socket.io';
+  }
 
   static const String stunUrl = String.fromEnvironment(
     'STUN_URL',

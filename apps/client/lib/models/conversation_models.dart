@@ -9,6 +9,7 @@ final class LastMessageSummary {
     required this.kind,
     required this.protocolVersion,
     required this.createdAt,
+    this.recalledAt,
   });
 
   factory LastMessageSummary.fromJson(JsonMap json) => LastMessageSummary(
@@ -18,6 +19,7 @@ final class LastMessageSummary {
         kind: requireString(json, 'kind'),
         protocolVersion: requireString(json, 'protocolVersion'),
         createdAt: requireDateTime(json, 'createdAt'),
+        recalledAt: optionalDateTime(json, 'recalledAt'),
       );
 
   final String id;
@@ -26,6 +28,7 @@ final class LastMessageSummary {
   final String kind;
   final String protocolVersion;
   final DateTime createdAt;
+  final DateTime? recalledAt;
 }
 
 /// Circle metadata embedded in a GROUP conversation.

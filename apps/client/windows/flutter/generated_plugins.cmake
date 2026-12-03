@@ -6,6 +6,9 @@ list(APPEND FLUTTER_PLUGIN_LIST
   firebase_core
   flutter_secure_storage_windows
   flutter_webrtc
+  geolocator_windows
+  media_kit_libs_windows_audio
+  url_launcher_windows
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST

@@ -72,7 +72,7 @@ export class FirebaseMessagingService {
                   token,
                   data,
                   notification: {
-                    title: 'MyWechat',
+                    title: 'MYChat',
                     body: '收到一条新消息',
                   },
                   android: { priority: 'high' },

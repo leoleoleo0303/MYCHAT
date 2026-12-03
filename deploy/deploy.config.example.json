@@ -1,0 +1,9 @@
+{
+  "host": "49.235.105.150",
+  "user": "ubuntu",
+  "publicUrl": "https://deeprl.cn:18080/chat",
+  "nginxSite": "/etc/nginx/sites-enabled/deeprl.cn",
+  "nginxListenPort": 18080,
+  "apiPort": 3100,
+  "identityFile": ""
+}

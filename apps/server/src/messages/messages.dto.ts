@@ -59,6 +59,40 @@ export class SendMessageDto {
   envelopes!: MessageEnvelopeDto[];
 }
 
+/** Replacement ciphertext for an edited TEXT message (same clientMessageId). */
+export class EditMessageDto {
+  @IsCanonicalBase64({ minBytes: 1, maxBytes: 131_072 })
+  encryptedPayload!: string;
+
+  @IsCanonicalBase64({ exactBytes: 64 })
+  signature!: string;
+
+  @Equals('e2ee-v1')
+  protocolVersion!: 'e2ee-v1';
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(2000)
+  @ValidateNested({ each: true })
+  @Type(() => MessageEnvelopeDto)
+  envelopes!: MessageEnvelopeDto[];
+}
+
+export enum DeleteScope {
+  ME = 'me',
+  ALL = 'all',
+}
+
+export class DeleteMessageQueryDto {
+  @IsEnum(DeleteScope)
+  scope!: DeleteScope;
+}
+
+export class ClearConversationDto {
+  @IsUUID('4')
+  conversationId!: string;
+}
+
 export class ListMessagesQueryDto {
   @IsUUID('4')
   conversationId!: string;

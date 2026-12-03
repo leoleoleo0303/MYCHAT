@@ -13,9 +13,13 @@ import {
 import { CurrentUser, type AccessPrincipal } from '../common/auth-context';
 import {
   AddCircleMemberDto,
+  CircleAccessLevelDto,
+  CirclePostDevicesQueryDto,
+  CirclePostsQueryDto,
   CreateCircleCommentDto,
   CreateCircleDto,
   CreateCirclePostDto,
+  CreateEncryptedCirclePostDto,
   CursorPageQueryDto,
   JoinCircleDto,
   RespondJoinRequestDto,
@@ -82,9 +86,9 @@ export class CirclesController {
   join(
     @CurrentUser() principal: AccessPrincipal,
     @Param('circleId', uuid) circleId: string,
-    @Body() dto: JoinCircleDto,
+    @Body() _dto: JoinCircleDto,
   ): Promise<object> {
-    return this.circles.join(principal.userId, circleId, dto);
+    return this.circles.join(principal.userId, circleId);
   }
 
   @Post(':circleId/leave')
@@ -135,6 +139,35 @@ export class CirclesController {
     return this.circles.setRole(principal.userId, circleId, userId, dto.role);
   }
 
+  @Patch(':circleId/members/:userId/access-level')
+  @HttpCode(204)
+  setAccessLevel(
+    @CurrentUser() principal: AccessPrincipal,
+    @Param('circleId', uuid) circleId: string,
+    @Param('userId', uuid) userId: string,
+    @Body() dto: CircleAccessLevelDto,
+  ): Promise<void> {
+    return this.circles.setAccessLevel(principal.userId, circleId, userId, dto.level);
+  }
+
+  @Get(':circleId/post-devices')
+  postDevices(
+    @CurrentUser() principal: AccessPrincipal,
+    @Param('circleId', uuid) circleId: string,
+    @Query() query: CirclePostDevicesQueryDto,
+  ): Promise<object[]> {
+    return this.circles.postDevices(principal.userId, circleId, query.level);
+  }
+
+  @Post(':circleId/encrypted-posts')
+  createEncryptedPost(
+    @CurrentUser() principal: AccessPrincipal,
+    @Param('circleId', uuid) circleId: string,
+    @Body() dto: CreateEncryptedCirclePostDto,
+  ): Promise<object> {
+    return this.circles.createEncryptedPost(principal, circleId, dto);
+  }
+
   @Get(':circleId/requests')
   requests(
     @CurrentUser() principal: AccessPrincipal,
@@ -148,19 +181,19 @@ export class CirclesController {
   respond(
     @CurrentUser() principal: AccessPrincipal,
     @Param('circleId', uuid) circleId: string,
-    @Param('requestId', uuid) requestId: string,
-    @Body() dto: RespondJoinRequestDto,
+    @Param('requestId', uuid) _requestId: string,
+    @Body() _dto: RespondJoinRequestDto,
   ): Promise<void> {
-    return this.circles.respond(principal.userId, circleId, requestId, dto.approve);
+    return this.circles.respond(principal.userId, circleId);
   }
 
   @Get(':circleId/posts')
   posts(
     @CurrentUser() principal: AccessPrincipal,
     @Param('circleId', uuid) circleId: string,
-    @Query() query: CursorPageQueryDto,
+    @Query() query: CirclePostsQueryDto,
   ): Promise<{ items: object[]; nextCursor: string | null }> {
-    return this.circles.listPosts(principal.userId, circleId, query);
+    return this.circles.listPosts(principal, circleId, query);
   }
 
   @Post(':circleId/posts')

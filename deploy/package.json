@@ -1,0 +1,21 @@
+{
+  "name": "mywechat-deploy",
+  "private": true,
+  "type": "module",
+  "description": "Deploys MyWechat to a single Ubuntu host (systemd + nginx + PostgreSQL).",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "check": "node deploy.mjs check",
+    "setup": "node deploy.mjs setup",
+    "cert": "node deploy.mjs cert",
+    "release": "node deploy.mjs release",
+    "status": "node deploy.mjs status",
+    "logs": "node deploy.mjs logs",
+    "rollback": "node deploy.mjs rollback"
+  },
+  "dependencies": {
+    "ssh2": "1.17.0"
+  }
+}

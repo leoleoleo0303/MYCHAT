@@ -31,7 +31,9 @@ final class _CirclesScreenState extends State<CirclesScreen> {
   @override
   void initState() {
     super.initState();
-    _subscription = widget.controller.realtime.events.listen((RealtimeEvent event) {
+    _subscription = widget.controller.realtime.events.listen((
+      RealtimeEvent event,
+    ) {
       if (event is CircleChangedNotification) {
         unawaited(_load(silent: true));
       }
@@ -76,8 +78,9 @@ final class _CirclesScreenState extends State<CirclesScreen> {
       _activeQuery = _query.text.trim();
     });
     try {
-      final List<CircleView> found =
-          await widget.controller.api.searchCircles(_activeQuery);
+      final List<CircleView> found = await widget.controller.api.searchCircles(
+        _activeQuery,
+      );
       if (mounted) {
         setState(() => _discover = found);
       }
@@ -107,29 +110,26 @@ final class _CirclesScreenState extends State<CirclesScreen> {
   }
 
   Future<void> _join(CircleView circle) async {
-    String? message;
-    if (circle.joinMode == CircleJoinMode.approval) {
-      message = await askJoinMessage(context, circle);
-      if (message == null) {
-        return;
-      }
-    }
+    if (_joining.contains(circle.id)) return;
     setState(() => _joining.add(circle.id));
     try {
-      final CircleJoinResult result =
-          await widget.controller.api.joinCircle(circle.id, message: message);
+      final CircleJoinResult result = await widget.controller.api.joinCircle(
+        circle.id,
+      );
       if (!mounted) {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(result.joined ? '已加入“${circle.name}”' : '已提交申请，等待圈主或管理员审核'),
+          content: Text(result.joined ? '已加入“${circle.name}”' : '暂时无法直接加入此圈子'),
         ),
       );
       await _load(silent: true);
     } on Object catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
       }
     } finally {
       if (mounted) {
@@ -166,7 +166,9 @@ final class _CirclesScreenState extends State<CirclesScreen> {
       return ErrorView(message: _error!, onRetry: _load);
     }
     final TextTheme text = Theme.of(context).textTheme;
-    final Set<String> mineIds = _mine.map((CircleView circle) => circle.id).toSet();
+    final Set<String> mineIds = _mine
+        .map((CircleView circle) => circle.id)
+        .toSet();
     final List<CircleView> discover = _discover
         .where((CircleView circle) => !mineIds.contains(circle.id))
         .toList(growable: false);
@@ -185,7 +187,6 @@ final class _CirclesScreenState extends State<CirclesScreen> {
                   decoration: InputDecoration(
                     hintText: '搜索公开圈子',
                     prefixIcon: const Icon(Icons.search),
-                    border: const OutlineInputBorder(),
                     isDense: true,
                     suffixIcon: _searching
                         ? const Padding(
@@ -219,11 +220,7 @@ final class _CirclesScreenState extends State<CirclesScreen> {
             Card(
               child: ListTile(
                 onTap: () => _open(circle),
-                leading: Badge.count(
-                  count: circle.pendingRequestCount,
-                  isLabelVisible: circle.pendingRequestCount > 0,
-                  child: const CircleAvatar(child: Icon(Icons.groups_outlined)),
-                ),
+                leading: const CircleAvatar(child: Icon(Icons.groups_outlined)),
                 title: Text(circle.name),
                 subtitle: Text(
                   '${circle.memberCount} 人 · ${circle.myRole!.label} · ${circle.visibility.label}',
@@ -251,7 +248,7 @@ final class _CirclesScreenState extends State<CirclesScreen> {
                 subtitle: Text(
                   <String>[
                     if (circle.description.isNotEmpty) circle.description,
-                    '${circle.memberCount}/${circle.maxMembers} 人 · ${circle.joinMode.label}',
+                    '${circle.memberCount}/${circle.maxMembers} 人 · 直接加入',
                   ].join('\n'),
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
@@ -266,54 +263,13 @@ final class _CirclesScreenState extends State<CirclesScreen> {
   }
 
   Widget _joinButton(CircleView circle) {
-    if (circle.hasPendingRequest) {
-      return const Chip(label: Text('已申请'));
-    }
     final bool busy = _joining.contains(circle.id);
     final bool full = circle.memberCount >= circle.maxMembers;
     return FilledButton.tonal(
       onPressed: busy || full ? null : () => _join(circle),
-      child: Text(
-        full
-            ? '已满'
-            : circle.joinMode == CircleJoinMode.open
-                ? '加入'
-                : '申请',
-      ),
+      child: Text(full ? '已满' : '加入'),
     );
   }
-}
-
-/// Returns the optional application message, or null if cancelled.
-Future<String?> askJoinMessage(BuildContext context, CircleView circle) async {
-  final TextEditingController editor = TextEditingController();
-  final String? value = await showDialog<String>(
-    context: context,
-    builder: (BuildContext dialogContext) => AlertDialog(
-      title: Text('申请加入“${circle.name}”'),
-      content: TextField(
-        controller: editor,
-        autofocus: true,
-        maxLength: 200,
-        decoration: const InputDecoration(
-          hintText: '给圈主的留言（可选）',
-          border: OutlineInputBorder(),
-        ),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(dialogContext, editor.text.trim()),
-          child: const Text('提交申请'),
-        ),
-      ],
-    ),
-  );
-  editor.dispose();
-  return value;
 }
 
 /// Create (when [existing] is null) or edit a circle.
@@ -329,14 +285,14 @@ final class CircleEditDialog extends StatefulWidget {
 
 final class _CircleEditDialogState extends State<CircleEditDialog> {
   final GlobalKey<FormState> _form = GlobalKey<FormState>();
-  late final TextEditingController _name =
-      TextEditingController(text: widget.existing?.name ?? '');
-  late final TextEditingController _description =
-      TextEditingController(text: widget.existing?.description ?? '');
+  late final TextEditingController _name = TextEditingController(
+    text: widget.existing?.name ?? '',
+  );
+  late final TextEditingController _description = TextEditingController(
+    text: widget.existing?.description ?? '',
+  );
   late CircleVisibility _visibility =
       widget.existing?.visibility ?? CircleVisibility.public;
-  late CircleJoinMode _joinMode =
-      widget.existing?.joinMode ?? CircleJoinMode.open;
   bool _saving = false;
   String? _error;
 
@@ -355,14 +311,13 @@ final class _CircleEditDialogState extends State<CircleEditDialog> {
               name: _name.text,
               description: _description.text,
               visibility: _visibility,
-              joinMode: _joinMode,
+              joinMode: CircleJoinMode.open,
             )
           : await widget.controller.api.updateCircle(
               existing.id,
               name: _name.text,
               description: _description.text,
               visibility: _visibility,
-              joinMode: _joinMode,
             );
       if (mounted) {
         Navigator.pop(context, result);
@@ -386,107 +341,79 @@ final class _CircleEditDialogState extends State<CircleEditDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: Text(widget.existing == null ? '创建圈子' : '编辑圈子'),
-        content: SizedBox(
-          width: 420,
-          child: Form(
-            key: _form,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  TextFormField(
-                    controller: _name,
-                    maxLength: 40,
-                    decoration: const InputDecoration(
-                      labelText: '圈子名称',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (String? value) =>
-                        value == null || value.trim().isEmpty ? '请填写名称' : null,
-                  ),
-                  const SizedBox(height: 8),
-                  TextFormField(
-                    controller: _description,
-                    maxLength: 300,
-                    minLines: 2,
-                    maxLines: 4,
-                    decoration: const InputDecoration(
-                      labelText: '简介（可选）',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text('谁能找到'),
-                  const SizedBox(height: 6),
-                  SegmentedButton<CircleVisibility>(
-                    segments: const <ButtonSegment<CircleVisibility>>[
-                      ButtonSegment<CircleVisibility>(
-                        value: CircleVisibility.public,
-                        label: Text('公开，可搜索'),
-                      ),
-                      ButtonSegment<CircleVisibility>(
-                        value: CircleVisibility.private,
-                        label: Text('私密，仅邀请'),
-                      ),
-                    ],
-                    selected: <CircleVisibility>{_visibility},
-                    onSelectionChanged: (Set<CircleVisibility> value) =>
-                        setState(() => _visibility = value.single),
-                  ),
-                  if (_visibility == CircleVisibility.public) ...<Widget>[
-                    const SizedBox(height: 12),
-                    const Text('加入方式'),
-                    const SizedBox(height: 6),
-                    SegmentedButton<CircleJoinMode>(
-                      segments: const <ButtonSegment<CircleJoinMode>>[
-                        ButtonSegment<CircleJoinMode>(
-                          value: CircleJoinMode.open,
-                          label: Text('直接加入'),
-                        ),
-                        ButtonSegment<CircleJoinMode>(
-                          value: CircleJoinMode.approval,
-                          label: Text('需要审核'),
-                        ),
-                      ],
-                      selected: <CircleJoinMode>{_joinMode},
-                      onSelectionChanged: (Set<CircleJoinMode> value) =>
-                          setState(() => _joinMode = value.single),
-                    ),
-                  ] else
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Text('私密圈子不会出现在搜索中，只能由圈主或管理员把好友拉进来。'),
-                    ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    '群聊消息端到端加密，最多 200 人；新成员看不到加入前的群聊消息。'
-                    '圈子帖子和评论不是端到端加密，服务器可以看到。',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        _error!,
-                        style: TextStyle(color: Theme.of(context).colorScheme.error),
-                      ),
-                    ),
-                ],
+    title: Text(widget.existing == null ? '创建圈子' : '编辑圈子'),
+    content: SizedBox(
+      width: 420,
+      child: Form(
+        key: _form,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              TextFormField(
+                controller: _name,
+                maxLength: 40,
+                decoration: const InputDecoration(labelText: '圈子名称'),
+                validator: (String? value) =>
+                    value == null || value.trim().isEmpty ? '请填写名称' : null,
               ),
-            ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _description,
+                maxLength: 300,
+                minLines: 2,
+                maxLines: 4,
+                decoration: const InputDecoration(labelText: '简介（可选）'),
+              ),
+              const SizedBox(height: 8),
+              const Text('谁能找到'),
+              const SizedBox(height: 6),
+              SegmentedButton<CircleVisibility>(
+                segments: const <ButtonSegment<CircleVisibility>>[
+                  ButtonSegment<CircleVisibility>(
+                    value: CircleVisibility.public,
+                    label: Text('公开，可搜索'),
+                  ),
+                  ButtonSegment<CircleVisibility>(
+                    value: CircleVisibility.private,
+                    label: Text('私密，仅邀请'),
+                  ),
+                ],
+                selected: <CircleVisibility>{_visibility},
+                onSelectionChanged: (Set<CircleVisibility> value) =>
+                    setState(() => _visibility = value.single),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _visibility == CircleVisibility.public
+                    ? '登录用户可直接加入，并可浏览公开消息。'
+                    : '私密圈子通过邀请加入，圈内消息仅成员可见。',
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: _saving ? null : () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: _saving ? null : _submit,
-            child: Text(widget.existing == null ? '创建' : '保存'),
-          ),
-        ],
-      );
+      ),
+    ),
+    actions: <Widget>[
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : _submit,
+        child: Text(widget.existing == null ? '创建' : '保存'),
+      ),
+    ],
+  );
 }

@@ -35,7 +35,7 @@ const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((message) => {
   if (!message.notification) {
-    self.registration.showNotification('MyWechat', {
+    self.registration.showNotification('MYChat', {
       body: '\u6536\u5230\u4e00\u6761\u65b0\u6d88\u606f',
       data: message.data || {},
     });

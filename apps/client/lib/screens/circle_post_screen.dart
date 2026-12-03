@@ -41,7 +41,9 @@ final class _CirclePostScreenState extends State<CirclePostScreen> {
   @override
   void initState() {
     super.initState();
-    _subscription = widget.controller.realtime.events.listen((RealtimeEvent event) {
+    _subscription = widget.controller.realtime.events.listen((
+      RealtimeEvent event,
+    ) {
       if (event is CirclePostsNotification && event.postId == widget.post.id) {
         unawaited(_load());
       }
@@ -99,8 +101,11 @@ final class _CirclePostScreenState extends State<CirclePostScreen> {
     }
     setState(() => _busy = true);
     try {
-      await widget.controller.api
-          .createCircleComment(widget.circle.id, widget.post.id, body);
+      await widget.controller.api.createCircleComment(
+        widget.circle.id,
+        widget.post.id,
+        body,
+      );
       _composer.clear();
       await _load();
     } on Object catch (error) {
@@ -117,8 +122,11 @@ final class _CirclePostScreenState extends State<CirclePostScreen> {
   Future<void> _delete(CircleComment comment) async {
     setState(() => _busy = true);
     try {
-      await widget.controller.api
-          .deleteCircleComment(widget.circle.id, widget.post.id, comment.id);
+      await widget.controller.api.deleteCircleComment(
+        widget.circle.id,
+        widget.post.id,
+        comment.id,
+      );
       await _load();
     } on Object catch (error) {
       if (mounted) {
@@ -132,12 +140,12 @@ final class _CirclePostScreenState extends State<CirclePostScreen> {
   }
 
   Widget _avatar(PublicUser user) => UserAvatar(
-        repository: widget.controller.avatars,
-        userId: user.id,
-        avatarVersion: user.avatarVersion,
-        displayName: user.displayName,
-        radius: 16,
-      );
+    repository: widget.controller.avatars,
+    userId: user.id,
+    avatarVersion: user.avatarVersion,
+    displayName: user.displayName,
+    radius: 16,
+  );
 
   @override
   void dispose() {
@@ -168,7 +176,10 @@ final class _CirclePostScreenState extends State<CirclePostScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Text(post.author.displayName, style: text.titleSmall),
-                          Text(compactDateTime(post.createdAt), style: text.labelSmall),
+                          Text(
+                            compactDateTime(post.createdAt),
+                            style: text.labelSmall,
+                          ),
                         ],
                       ),
                     ),
@@ -183,7 +194,9 @@ final class _CirclePostScreenState extends State<CirclePostScreen> {
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Text(
                       _error!,
-                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
                     ),
                   ),
                 if (_loading)
@@ -202,51 +215,59 @@ final class _CirclePostScreenState extends State<CirclePostScreen> {
                     leading: _avatar(comment.author),
                     title: Text(comment.author.displayName),
                     subtitle: Text(comment.body),
-                    trailing: comment.author.id == _me || _canManage
+                    trailing:
+                        widget.circle.isMember &&
+                            (comment.author.id == _me || _canManage)
                         ? IconButton(
                             tooltip: '删除评论',
                             onPressed: _busy ? null : () => _delete(comment),
                             icon: const Icon(Icons.delete_outline),
                           )
-                        : Text(compactDateTime(comment.createdAt), style: text.labelSmall),
+                        : Text(
+                            compactDateTime(comment.createdAt),
+                            style: text.labelSmall,
+                          ),
                   ),
                 if (_nextCursor != null)
                   Center(
-                    child: TextButton(onPressed: _loadMore, child: const Text('更多评论')),
+                    child: TextButton(
+                      onPressed: _loadMore,
+                      child: const Text('更多评论'),
+                    ),
                   ),
               ],
             ),
           ),
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      controller: _composer,
-                      minLines: 1,
-                      maxLines: 4,
-                      maxLength: 1000,
-                      decoration: const InputDecoration(
-                        hintText: '写评论',
-                        counterText: '',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+          if (widget.circle.isMember)
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        controller: _composer,
+                        minLines: 1,
+                        maxLines: 4,
+                        maxLength: 1000,
+                        decoration: const InputDecoration(
+                          hintText: '写评论',
+                          counterText: '',
+                          isDense: true,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    tooltip: '发送',
-                    onPressed: _busy ? null : _send,
-                    icon: const Icon(Icons.send),
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    IconButton.filled(
+                      tooltip: '发送',
+                      onPressed: _busy ? null : _send,
+                      icon: const Icon(Icons.send),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
         ],
       ),
     );

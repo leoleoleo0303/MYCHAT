@@ -1,0 +1,6 @@
+# Copy to android/key.properties (gitignored) for signed release builds.
+# storeFile is relative to android/app/.
+storePassword=<keystore-password>
+keyPassword=<key-password>
+keyAlias=upload
+storeFile=upload-keystore.jks

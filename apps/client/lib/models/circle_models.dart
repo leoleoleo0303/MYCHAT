@@ -1,5 +1,11 @@
 import 'json_helpers.dart';
+import 'message_models.dart';
 import 'user_models.dart';
+
+const List<String> circleMessageLevels = <String>['公开', '一级加密', '二级加密', '三级加密'];
+
+String circleMessageContext(String circleId, int level) =>
+    'circle-post:$circleId:$level';
 
 enum CircleVisibility {
   public('PUBLIC', '公开'),
@@ -10,10 +16,10 @@ enum CircleVisibility {
   final String label;
 
   static CircleVisibility fromWire(String value) => switch (value) {
-        'PUBLIC' => CircleVisibility.public,
-        'PRIVATE' => CircleVisibility.private,
-        _ => throw FormatException('未知圈子可见性：$value'),
-      };
+    'PUBLIC' => CircleVisibility.public,
+    'PRIVATE' => CircleVisibility.private,
+    _ => throw FormatException('未知圈子可见性：$value'),
+  };
 }
 
 enum CircleJoinMode {
@@ -25,10 +31,10 @@ enum CircleJoinMode {
   final String label;
 
   static CircleJoinMode fromWire(String value) => switch (value) {
-        'OPEN' => CircleJoinMode.open,
-        'APPROVAL' => CircleJoinMode.approval,
-        _ => throw FormatException('未知加入方式：$value'),
-      };
+    'OPEN' => CircleJoinMode.open,
+    'APPROVAL' => CircleJoinMode.approval,
+    _ => throw FormatException('未知加入方式：$value'),
+  };
 }
 
 enum CircleRole {
@@ -43,11 +49,11 @@ enum CircleRole {
   bool get canManage => this == CircleRole.owner || this == CircleRole.admin;
 
   static CircleRole fromWire(String value) => switch (value) {
-        'OWNER' => CircleRole.owner,
-        'ADMIN' => CircleRole.admin,
-        'MEMBER' => CircleRole.member,
-        _ => throw FormatException('未知圈子角色：$value'),
-      };
+    'OWNER' => CircleRole.owner,
+    'ADMIN' => CircleRole.admin,
+    'MEMBER' => CircleRole.member,
+    _ => throw FormatException('未知圈子角色：$value'),
+  };
 }
 
 final class CircleView {
@@ -66,6 +72,7 @@ final class CircleView {
     required this.pendingRequestCount,
     required this.createdAt,
     required this.updatedAt,
+    this.myAccessLevel = 0,
   });
 
   factory CircleView.fromJson(JsonMap json) {
@@ -81,6 +88,7 @@ final class CircleView {
       memberCount: requireInt(json, 'memberCount'),
       maxMembers: requireInt(json, 'maxMembers'),
       myRole: role == null ? null : CircleRole.fromWire(role),
+      myAccessLevel: optionalInt(json, 'myAccessLevel') ?? 0,
       joinRequestStatus: optionalString(json, 'joinRequestStatus'),
       pendingRequestCount: optionalInt(json, 'pendingRequestCount') ?? 0,
       createdAt: requireDateTime(json, 'createdAt'),
@@ -100,6 +108,7 @@ final class CircleView {
   final int memberCount;
   final int maxMembers;
   final CircleRole? myRole;
+  final int myAccessLevel;
 
   /// PENDING / REJECTED / APPROVED for non-members who applied, else null.
   final String? joinRequestStatus;
@@ -115,9 +124,9 @@ final class CircleJoinResult {
   const CircleJoinResult({required this.joined, required this.circle});
 
   factory CircleJoinResult.fromJson(JsonMap json) => CircleJoinResult(
-        joined: requireString(json, 'status') == 'JOINED',
-        circle: CircleView.fromJson(requireJsonMap(json['circle'], 'circle')),
-      );
+    joined: requireString(json, 'status') == 'JOINED',
+    circle: CircleView.fromJson(requireJsonMap(json['circle'], 'circle')),
+  );
 
   final bool joined;
   final CircleView circle;
@@ -128,16 +137,19 @@ final class CircleMember {
     required this.user,
     required this.role,
     required this.joinedAt,
+    this.accessLevel,
   });
 
   factory CircleMember.fromJson(JsonMap json) => CircleMember(
-        user: PublicUser.fromJson(requireJsonMap(json['user'], 'user')),
-        role: CircleRole.fromWire(requireString(json, 'role')),
-        joinedAt: requireDateTime(json, 'joinedAt'),
-      );
+    user: PublicUser.fromJson(requireJsonMap(json['user'], 'user')),
+    role: CircleRole.fromWire(requireString(json, 'role')),
+    accessLevel: optionalInt(json, 'accessLevel'),
+    joinedAt: requireDateTime(json, 'joinedAt'),
+  );
 
   final PublicUser user;
   final CircleRole role;
+  final int? accessLevel;
   final DateTime joinedAt;
 }
 
@@ -149,13 +161,12 @@ final class CircleJoinRequestView {
     required this.createdAt,
   });
 
-  factory CircleJoinRequestView.fromJson(JsonMap json) =>
-      CircleJoinRequestView(
-        id: requireString(json, 'id'),
-        user: PublicUser.fromJson(requireJsonMap(json['user'], 'user')),
-        message: requireString(json, 'message'),
-        createdAt: requireDateTime(json, 'createdAt'),
-      );
+  factory CircleJoinRequestView.fromJson(JsonMap json) => CircleJoinRequestView(
+    id: requireString(json, 'id'),
+    user: PublicUser.fromJson(requireJsonMap(json['user'], 'user')),
+    message: requireString(json, 'message'),
+    createdAt: requireDateTime(json, 'createdAt'),
+  );
 
   final String id;
   final PublicUser user;
@@ -171,21 +182,32 @@ final class CirclePost {
     required this.body,
     required this.commentCount,
     required this.createdAt,
+    this.accessLevel,
+    this.secureMessage,
   });
 
   factory CirclePost.fromJson(JsonMap json) => CirclePost(
-        id: requireString(json, 'id'),
-        circleId: requireString(json, 'circleId'),
-        author: PublicUser.fromJson(requireJsonMap(json['author'], 'author')),
-        body: requireString(json, 'body'),
-        commentCount: requireInt(json, 'commentCount'),
-        createdAt: requireDateTime(json, 'createdAt'),
-      );
+    id: requireString(json, 'id'),
+    circleId: requireString(json, 'circleId'),
+    author: PublicUser.fromJson(requireJsonMap(json['author'], 'author')),
+    body: optionalString(json, 'body') ?? '',
+    accessLevel: optionalInt(json, 'accessLevel'),
+    secureMessage: json['secureMessage'] == null
+        ? null
+        : MessageView.fromJson(
+            requireJsonMap(json['secureMessage'], 'secureMessage'),
+          ),
+    commentCount: requireInt(json, 'commentCount'),
+    createdAt: requireDateTime(json, 'createdAt'),
+  );
 
   final String id;
   final String circleId;
   final PublicUser author;
   final String body;
+  final int? accessLevel;
+  final MessageView? secureMessage;
+  bool get encrypted => (accessLevel ?? 0) > 0;
   final int commentCount;
   final DateTime createdAt;
 }
@@ -200,12 +222,12 @@ final class CircleComment {
   });
 
   factory CircleComment.fromJson(JsonMap json) => CircleComment(
-        id: requireString(json, 'id'),
-        postId: requireString(json, 'postId'),
-        author: PublicUser.fromJson(requireJsonMap(json['author'], 'author')),
-        body: requireString(json, 'body'),
-        createdAt: requireDateTime(json, 'createdAt'),
-      );
+    id: requireString(json, 'id'),
+    postId: requireString(json, 'postId'),
+    author: PublicUser.fromJson(requireJsonMap(json['author'], 'author')),
+    body: requireString(json, 'body'),
+    createdAt: requireDateTime(json, 'createdAt'),
+  );
 
   final String id;
   final String postId;

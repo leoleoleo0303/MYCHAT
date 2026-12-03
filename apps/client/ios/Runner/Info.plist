@@ -1,11 +1,11 @@
 ﻿<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"[]>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
   <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>$(DEVELOPMENT_LANGUAGE)</string>
     <key>CFBundleDisplayName</key>
-    <string>Mywechat Client</string>
+    <string>MYChat</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -13,7 +13,7 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>mywechat_client</string>
+    <string>MYChat</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -46,12 +46,31 @@
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true />
     <key>NSCameraUsageDescription</key>
-    <string>Used for profile photos, scanning friend QR codes, and one-to-one video calls.</string>
+    <string>用于拍摄头像、扫描好友二维码和一对一视频通话。</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Used for one-to-one audio and video calls.</string>
+    <string>用于一对一语音和视频通话。</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>用于选择头像以及发送图片和视频。</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>用于在聊天中发送你当前所在的位置。位置只在你点击发送时获取一次，并加密传输。</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>用于在开发和局域网环境中连接聊天服务器。</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+      <key>NSAllowsLocalNetworking</key>
+      <true />
+    </dict>
     <key>UIBackgroundModes</key>
     <array>
       <string>remote-notification</string>
+      <string>audio</string>
     </array>
+    <!-- The encrypted backup (MYChat-<user>.mychat) is written to the app's
+         Documents folder; these make it visible in the Files app so it can
+         be copied out before reinstalling. -->
+    <key>UIFileSharingEnabled</key>
+    <true />
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true />
   </dict>
 </plist>

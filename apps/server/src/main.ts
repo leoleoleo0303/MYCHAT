@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { json, urlencoded } from 'express';
 import helmet from 'helmet';
+import type { Server } from 'node:http';
 import { AppModule } from './app.module';
 import { ApplicationIoAdapter } from './realtime/redis-io.adapter';
 
@@ -11,6 +12,9 @@ async function bootstrap(): Promise<void> {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule, { bodyParser: false });
   const config = app.get(ConfigService);
+  // Large video uploads can take longer than Node's default five minutes.
+  const httpServer: Server = app.getHttpServer();
+  httpServer.requestTimeout = 60 * 60 * 1000;
 
   app.setGlobalPrefix('api');
   app.use(helmet());
@@ -55,8 +59,11 @@ async function bootstrap(): Promise<void> {
   app.enableShutdownHooks();
 
   const port = config.getOrThrow<number>('PORT');
-  await app.listen(port, '0.0.0.0');
-  logger.log(`MyWechat API listening on http://localhost:${port}/api`);
+  // Behind a reverse proxy on a shared host, bind to 127.0.0.1 so the API
+  // port is never reachable from the internet directly.
+  const host = config.get<string>('HOST')?.trim() || '0.0.0.0';
+  await app.listen(port, host);
+  logger.log(`MYChat API listening on http://${host}:${port}/api`);
 }
 
 void bootstrap();

@@ -14,6 +14,8 @@
 - Android、iOS、Web 的 FCM/APNs/Web Push 接入和通知会话导航
 - Caddy 单域名 HTTPS/WSS、PostgreSQL、Redis、coturn 生产容器配置
 - 图片、视频消息加密传输和预览
+- 位置消息：一次性获取当前位置（不后台定位），坐标在密文内，一键用高德地图打开或复制坐标
+- 引用回复（引用内容在密文内）和 2 分钟内撤回（服务端同时删除密文与全部设备信封）
 - 本机 AI 助手：OpenAI 兼容服务商（含 DeepSeek、通义千问、Kimi、智谱、Ollama），关闭/审核发送/自动发送三种模式、防循环和频率保护、一键暂停、意图猜测说明、AI 生图、素材库
 - 圈子：公开/私密、直接加入/审核加入、最多 200 人的端到端加密群聊、帖子和评论
 - Android/iOS/Web/Windows/Linux 中文 Material 3 自适应界面（桌面端无离线 Push，用粘贴邀请链接代替扫码）
@@ -43,6 +45,14 @@ mywechat/
 2. 使用 `docker compose up -d postgres redis coturn` 启动本地依赖。
 3. 执行 `npm install`，再在自己的终端运行 `npm run server:dev`。
 4. 安装 Flutter 后运行 `apps/client/tool/bootstrap_platforms.ps1`，再执行 `flutter pub get` 和 `flutter run`。
+
+## 当前部署
+
+线上地址 `https://deeprl.cn:18080/chat/`（挂在 deeprl.cn 已有的 HTTPS 站点下，复用证书，无需改 DNS）。部署代码和步骤见 [`deploy/README.md`](deploy/README.md)。客户端构建时使用：
+
+```text
+--dart-define=API_BASE_URL=https://deeprl.cn:18080/chat/api
+```
 
 ## 文档
 

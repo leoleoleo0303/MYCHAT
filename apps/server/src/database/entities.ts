@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -351,6 +352,7 @@ export class Conversation {
   unique: true,
 })
 @Index('IDX_conversation_members_user', ['userId'])
+@Check('circle_access_level BETWEEN 0 AND 3')
 export class ConversationMember {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -377,8 +379,15 @@ export class ConversationMember {
   })
   role!: ConversationRole;
 
+  @Column({ name: 'circle_access_level', type: 'smallint', default: 0 })
+  circleAccessLevel!: number;
+
   @CreateDateColumn({ name: 'joined_at', type: 'timestamptz' })
   joinedAt!: Date;
+
+  /** "Clear chat history" for this member: older messages are hidden from them. */
+  @Column({ name: 'cleared_at', type: 'timestamptz', precision: 3, nullable: true })
+  clearedAt!: Date | null;
 }
 
 @Entity({ name: 'messages' })
@@ -427,6 +436,35 @@ export class Message {
   protocolVersion!: string;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz', precision: 3 })
+  createdAt!: Date;
+
+  /** Set when the sender recalls the message; ciphertext and envelopes are erased. */
+  @Column({ name: 'recalled_at', type: 'timestamptz', precision: 3, nullable: true })
+  recalledAt!: Date | null;
+
+  /** Deleted for everyone by the sender; the row stays only as a tombstone. */
+  @Column({ name: 'deleted_at', type: 'timestamptz', precision: 3, nullable: true })
+  deletedAt!: Date | null;
+
+  /** The sender replaced the ciphertext (text edit). */
+  @Column({ name: 'edited_at', type: 'timestamptz', precision: 3, nullable: true })
+  editedAt!: Date | null;
+}
+
+/** "Delete for me": hides one message from one user on all their devices. */
+@Entity({ name: 'message_hides' })
+export class MessageHide {
+  @PrimaryColumn({ name: 'user_id', type: 'uuid' })
+  userId!: string;
+
+  @PrimaryColumn({ name: 'message_id', type: 'uuid' })
+  messageId!: string;
+
+  @ManyToOne(() => Message, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'message_id' })
+  message?: Message;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
 }
 
@@ -745,6 +783,13 @@ export class CircleJoinRequest {
 
 @Entity({ name: 'circle_posts' })
 @Index('IDX_circle_posts_cursor', ['circleId', 'createdAt', 'id'])
+@Index('idx_circle_posts_level_cursor', ['circleId', 'accessLevel', 'createdAt', 'id'])
+@Check('access_level BETWEEN 0 AND 3')
+@Check('char_length(body) BETWEEN 1 AND 4000')
+@Check('circle_posts_content', `(coalesce(access_level, 0) = 0 AND body IS NOT NULL AND sender_device_id IS NULL
+  AND encrypted_payload IS NULL AND signature IS NULL)
+  OR (coalesce(access_level, 0) BETWEEN 1 AND 3 AND body IS NULL AND sender_device_id IS NOT NULL
+  AND encrypted_payload IS NOT NULL AND signature IS NOT NULL)`)
 export class CirclePost {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -763,11 +808,49 @@ export class CirclePost {
   @JoinColumn({ name: 'author_user_id' })
   author?: User;
 
-  @Column({ type: 'text' })
-  body!: string;
+  @Column({ type: 'text', nullable: true })
+  body!: string | null;
+
+  /** Null retains the members-only visibility of old plaintext posts. */
+  @Column({ name: 'access_level', type: 'smallint', nullable: true })
+  accessLevel!: number | null;
+
+  @Column({ name: 'sender_device_id', type: 'uuid', nullable: true })
+  senderDeviceId!: string | null;
+
+  @ManyToOne(() => Device, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'sender_device_id' })
+  senderDevice?: Device;
+
+  @Column({ name: 'encrypted_payload', type: 'text', nullable: true })
+  encryptedPayload!: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  signature!: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz', precision: 3 })
   createdAt!: Date;
+}
+
+@Entity({ name: 'circle_post_envelopes' })
+@Index('idx_circle_post_envelopes_device', ['recipientDeviceId', 'postId'])
+export class CirclePostEnvelope {
+  @PrimaryColumn({ name: 'post_id', type: 'uuid' })
+  postId!: string;
+
+  @ManyToOne(() => CirclePost, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'post_id' })
+  post?: CirclePost;
+
+  @PrimaryColumn({ name: 'recipient_device_id', type: 'uuid' })
+  recipientDeviceId!: string;
+
+  @ManyToOne(() => Device, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'recipient_device_id' })
+  recipientDevice?: Device;
+
+  @Column({ name: 'wrapped_key', type: 'text' })
+  wrappedKey!: string;
 }
 
 @Entity({ name: 'circle_comments' })

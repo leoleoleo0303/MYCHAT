@@ -1,16 +1,24 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
 
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
+import 'services/legacy_data_migration.dart';
 import 'services/push_notification_service.dart';
 import 'state/app_controller.dart';
 import 'state/app_route_observer.dart';
+import 'theme/app_theme.dart';
 import 'widgets/common_widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Before any storage access: the Windows data folder moved with the
+  // rename to MYChat.
+  await migrateLegacyAppData();
+  // Loads libmpv for the music player (browser audio on the web).
+  MediaKit.ensureInitialized();
   final PushNotificationService push = PushNotificationService();
   await push.initialize();
   runApp(MyWechatApp(controller: AppController(pushService: push)));
@@ -26,14 +34,23 @@ final class MyWechatApp extends StatefulWidget {
 }
 
 final class _MyWechatAppState extends State<MyWechatApp> {
+  // Mobile OSes may stop the process soon after it leaves the foreground,
+  // so pending backup changes are written then.
+  late final AppLifecycleListener _lifecycle = AppLifecycleListener(
+    onHide: widget.controller.backup.onAppPaused,
+    onDetach: widget.controller.backup.onAppPaused,
+  );
+
   @override
   void initState() {
     super.initState();
+    _lifecycle;
     unawaited(widget.controller.bootstrap());
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     widget.controller.dispose();
     super.dispose();
   }
@@ -41,28 +58,10 @@ final class _MyWechatAppState extends State<MyWechatApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
         debugShowCheckedModeBanner: false,
-        title: 'MyWechat',
+        title: 'MYChat',
         navigatorObservers: <NavigatorObserver>[appRouteObserver],
-        theme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF07C160),
-            brightness: Brightness.light,
-          ),
-          useMaterial3: true,
-          inputDecorationTheme: const InputDecorationTheme(
-            filled: true,
-          ),
-        ),
-        darkTheme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF07C160),
-            brightness: Brightness.dark,
-          ),
-          useMaterial3: true,
-          inputDecorationTheme: const InputDecorationTheme(
-            filled: true,
-          ),
-        ),
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
         home: AnimatedBuilder(
           animation: widget.controller,
           builder: (BuildContext context, Widget? child) => switch (

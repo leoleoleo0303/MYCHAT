@@ -18,6 +18,7 @@ import {
   FriendshipStatus,
   User,
 } from '../database/entities';
+import { RealtimePublisher } from '../realtime/realtime-publisher.module';
 import type { CreateFriendInviteDto } from './friends.dto';
 
 interface FriendUserView {
@@ -98,6 +99,7 @@ export class FriendsService {
     private readonly invites: Repository<FriendInvite>,
     @InjectRepository(User)
     private readonly users: Repository<User>,
+    private readonly publisher: RealtimePublisher,
   ) {}
 
   async request(requesterId: string, addresseeId: string): Promise<object> {
@@ -147,6 +149,7 @@ export class FriendsService {
         (await this.users.findOneBy({ id: requesterId })) ?? undefined;
       result.addressee =
         (await this.users.findOneBy({ id: addresseeId })) ?? undefined;
+      this.publisher.friendsChanged([requesterId, addresseeId]);
       return requestView(result);
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -207,6 +210,7 @@ export class FriendsService {
       (await this.users.findOneBy({ id: friendship.requesterId })) ?? undefined;
     friendship.addressee =
       (await this.users.findOneBy({ id: friendship.addresseeId })) ?? undefined;
+    this.publisher.friendsChanged([friendship.requesterId, friendship.addresseeId]);
     return requestView(friendship);
   }
 
@@ -391,6 +395,7 @@ export class FriendsService {
     if (!friendship) {
       throw new ConflictException('Could not redeem friend invite');
     }
+    this.publisher.friendsChanged([friendship.requesterId, friendship.addresseeId]);
     return this.loadFriendListItem(friendship, redeemerUserId);
   }
 
@@ -405,6 +410,7 @@ export class FriendsService {
     if (!result.affected) {
       throw new NotFoundException('Friendship not found');
     }
+    this.publisher.friendsChanged([userId, friendUserId]);
   }
 
   async areFriends(firstUserId: string, secondUserId: string): Promise<boolean> {

@@ -14,6 +14,7 @@ import { HealthController } from './health.controller';
 import { MessagesModule } from './messages/messages.module';
 import { PushModule } from './push/push.module';
 import { RealtimeModule } from './realtime/realtime.module';
+import { ShortVideosModule } from './short-videos/short-videos.module';
 import { UsersModule } from './users/users.module';
 
 @Module({
@@ -41,6 +42,7 @@ import { UsersModule } from './users/users.module';
     MessagesModule,
     FilesModule,
     CirclesModule,
+    ShortVideosModule,
     RealtimeModule,
   ],
   controllers: [HealthController],

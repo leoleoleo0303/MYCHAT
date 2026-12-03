@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../config/app_config.dart';
 import '../models/conversation_models.dart';
 import '../models/friend_models.dart';
+import '../models/realtime_models.dart';
 import '../models/user_models.dart';
 import '../services/friend_invite_qr.dart';
 import '../state/app_controller.dart';
@@ -38,17 +39,28 @@ final class _FriendsScreenState extends State<FriendsScreen> {
   bool _acting = false;
   String? _error;
 
+  StreamSubscription<RealtimeEvent>? _subscription;
+
   @override
   void initState() {
     super.initState();
+    // New requests, acceptances and removals arrive without a manual refresh.
+    _subscription = widget.controller.realtime.events.listen((RealtimeEvent event) {
+      if ((event is FriendsChangedNotification || event is RealtimeConnected) &&
+          mounted) {
+        unawaited(_load(silent: true));
+      }
+    });
     unawaited(_load());
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final List<FriendEntry> friends =
           await widget.controller.api.getFriends();
@@ -157,7 +169,6 @@ final class _FriendsScreenState extends State<FriendsScreen> {
                 labelText: '邀请链接',
                 hintText: 'mywechat://friend-invite?token=…',
                 errorText: error,
-                border: const OutlineInputBorder(),
               ),
             ),
             actions: <Widget>[
@@ -248,7 +259,6 @@ final class _FriendsScreenState extends State<FriendsScreen> {
           decoration: const InputDecoration(
             labelText: '好友备注',
             hintText: '留空将清除备注',
-            border: OutlineInputBorder(),
           ),
         ),
         actions: <Widget>[
@@ -300,6 +310,7 @@ final class _FriendsScreenState extends State<FriendsScreen> {
 
   @override
   void dispose() {
+    unawaited(_subscription?.cancel());
     _query.dispose();
     super.dispose();
   }
@@ -334,7 +345,6 @@ final class _FriendsScreenState extends State<FriendsScreen> {
                       onPressed: _acting ? null : _search,
                       icon: const Icon(Icons.search),
                     ),
-                    border: const OutlineInputBorder(),
                   ),
                 ),
               ),

@@ -1,12 +1,13 @@
 {
-    "name": "mywechat_client",
-    "short_name": "mywechat_client",
+    "name": "MYChat",
+    "short_name": "MYChat",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#FFFFFF",
+    "theme_color": "#07C160",
+    "description": "MYChat 端到端加密即时通讯",
+    "lang": "zh-CN",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

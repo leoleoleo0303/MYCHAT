@@ -74,6 +74,77 @@ final class ReceiptNotification extends RealtimeEvent {
   final List<MessageReceiptUpdate> receipts;
 }
 
+final class MessageRecalledNotification extends RealtimeEvent {
+  const MessageRecalledNotification({
+    required this.id,
+    required this.conversationId,
+    required this.recalledAt,
+  });
+
+  factory MessageRecalledNotification.fromJson(JsonMap json) =>
+      MessageRecalledNotification(
+        id: requireString(json, 'id'),
+        conversationId: requireString(json, 'conversationId'),
+        recalledAt: requireDateTime(json, 'recalledAt'),
+      );
+
+  final String id;
+  final String conversationId;
+  final DateTime recalledAt;
+}
+
+/// Friend requests or friendships of the current user changed; refetch.
+final class FriendsChangedNotification extends RealtimeEvent {
+  const FriendsChangedNotification();
+}
+
+/// Deleted for everyone (`scope == 'all'`) or hidden for me (`'me'`).
+final class MessageRemovedNotification extends RealtimeEvent {
+  const MessageRemovedNotification({
+    required this.id,
+    required this.conversationId,
+    required this.scope,
+  });
+
+  factory MessageRemovedNotification.fromJson(JsonMap json) =>
+      MessageRemovedNotification(
+        id: requireString(json, 'id'),
+        conversationId: requireString(json, 'conversationId'),
+        scope: requireString(json, 'scope'),
+      );
+
+  final String id;
+  final String conversationId;
+  final String scope;
+}
+
+final class MessageEditedNotification extends RealtimeEvent {
+  const MessageEditedNotification({
+    required this.id,
+    required this.conversationId,
+  });
+
+  factory MessageEditedNotification.fromJson(JsonMap json) =>
+      MessageEditedNotification(
+        id: requireString(json, 'id'),
+        conversationId: requireString(json, 'conversationId'),
+      );
+
+  final String id;
+  final String conversationId;
+}
+
+final class ConversationClearedNotification extends RealtimeEvent {
+  const ConversationClearedNotification({required this.conversationId});
+
+  factory ConversationClearedNotification.fromJson(JsonMap json) =>
+      ConversationClearedNotification(
+        conversationId: requireString(json, 'conversationId'),
+      );
+
+  final String conversationId;
+}
+
 final class UnreadNotification extends RealtimeEvent {
   const UnreadNotification({
     required this.conversationId,
@@ -174,6 +245,11 @@ final class RealtimeProblem extends RealtimeEvent {
   const RealtimeProblem(this.message, {this.statusCode});
   final String message;
   final int? statusCode;
+}
+
+/// The socket (re)connected; earlier connection errors are resolved.
+final class RealtimeConnected extends RealtimeEvent {
+  const RealtimeConnected();
 }
 
 final class RealtimeDisconnected extends RealtimeEvent {

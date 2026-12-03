@@ -33,6 +33,8 @@ redis-data/
 .pub/
 build/
 coverage/
+# Local, temporary dependency overrides (never commit).
+pubspec_overrides.yaml
 **/android/.gradle/
 **/android/local.properties
 **/ios/Pods/

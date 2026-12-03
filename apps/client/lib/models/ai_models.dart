@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'json_helpers.dart';
 
 /// Built-in starting points for OpenAI-compatible providers. Every field is
@@ -83,7 +85,7 @@ final class AiProviderPreset {
 }
 
 /// Account-wide assistant settings. Stored only in this device's secure
-/// storage; the API key never reaches the MyWechat server.
+/// storage; the API key never reaches the MYChat server.
 final class AiSettings {
   const AiSettings({
     this.enabled = false,
@@ -133,6 +135,12 @@ final class AiSettings {
       baseUrl.trim().isNotEmpty && chatModel.trim().isNotEmpty;
   bool get imageConfigured => chatConfigured && imageModel.trim().isNotEmpty;
 
+  /// Enough to start a direct AI chat: an endpoint, a model, and a key when
+  /// the provider needs one.
+  bool get chatReady =>
+      chatConfigured &&
+      (apiKey.trim().isNotEmpty || !AiProviderPreset.byId(providerId).requiresApiKey);
+
   /// True when automatic work (intents, drafts, auto-send) may run.
   bool get active => enabled && !paused && chatConfigured;
 
@@ -161,6 +169,102 @@ final class AiSettings {
             maxAutoRepliesPerMinute ?? this.maxAutoRepliesPerMinute,
         contextMessages: contextMessages ?? this.contextMessages,
       );
+
+  /// Parses a pasted provider configuration: this app's exported JSON,
+  /// OpenAI-style JSON (`base_url`/`api_key`/`model`), or `KEY=VALUE` lines
+  /// such as `OPENAI_BASE_URL=... OPENAI_API_KEY=... OPENAI_MODEL=...`.
+  /// Returns a copy of [this] with the recognised fields replaced.
+  AiSettings importFrom(String source) {
+    final String text = source.trim();
+    if (text.isEmpty) {
+      throw const FormatException('内容为空');
+    }
+    final Map<String, String> fields = <String, String>{};
+    if (text.startsWith('{')) {
+      final Object? decoded = jsonDecode(text);
+      if (decoded is! Map) {
+        throw const FormatException('不是 JSON 对象');
+      }
+      decoded.forEach((Object? key, Object? value) {
+        if (key is String && value != null && value is! Map && value is! List) {
+          fields[key.toLowerCase()] = value.toString();
+        }
+      });
+    } else {
+      for (final String raw in text.split(RegExp(r'[\r\n]+|\s+(?=[A-Za-z_]+\s*[=:])'))) {
+        final String line = raw.trim().replaceFirst(RegExp(r'^export\s+'), '');
+        final int sep = line.indexOf(RegExp(r'[=:]'));
+        if (line.isEmpty || line.startsWith('#') || sep <= 0) {
+          continue;
+        }
+        final String value = line.substring(sep + 1).trim().replaceAll(RegExp(r'''^["']|["']$'''), '');
+        fields[line.substring(0, sep).trim().toLowerCase()] = value;
+      }
+    }
+    // Exact names win over prefixed ones (OPENAI_API_KEY), and keys are
+    // tried in priority order, so `image_model` never fills the chat model.
+    String? pick(List<String> keys, {List<String> exclude = const <String>[]}) {
+      for (final String key in keys) {
+        final String? value = fields[key];
+        if (value != null) {
+          return value.trim();
+        }
+      }
+      for (final String key in keys) {
+        for (final MapEntry<String, String> entry in fields.entries) {
+          if (entry.key.endsWith('_$key') &&
+              !exclude.any((String word) => entry.key.contains(word))) {
+            return entry.value.trim();
+          }
+        }
+      }
+      return null;
+    }
+
+    final String? baseUrl = pick(<String>['baseurl', 'base_url', 'api_base', 'endpoint', 'url']);
+    final String? apiKey = pick(<String>['apikey', 'api_key', 'key', 'token']);
+    final String? chatModel = pick(
+      <String>['chatmodel', 'chat_model', 'model'],
+      exclude: <String>['image', 'embed'],
+    );
+    final String? imageModel = pick(<String>['imagemodel', 'image_model']);
+    final String? persona = pick(<String>['persona', 'system_prompt']);
+    if (baseUrl == null && apiKey == null && chatModel == null) {
+      throw const FormatException('没有找到 baseUrl / apiKey / model 字段');
+    }
+    if (baseUrl != null) {
+      final Uri? uri = Uri.tryParse(baseUrl);
+      if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+        throw FormatException('接口地址无效：$baseUrl');
+      }
+    }
+    String providerId = 'custom';
+    for (final AiProviderPreset preset in AiProviderPreset.all) {
+      if (baseUrl != null && preset.baseUrl.isNotEmpty && baseUrl.startsWith(preset.baseUrl)) {
+        providerId = preset.id;
+      }
+    }
+    return copyWith(
+      // Keep the current provider when only the key or model was pasted.
+      providerId: baseUrl == null ? null : providerId,
+      baseUrl: baseUrl?.replaceFirst(RegExp(r'/+$'), ''),
+      apiKey: apiKey,
+      chatModel: chatModel,
+      imageModel: imageModel,
+      persona: persona,
+    );
+  }
+
+  /// Shareable configuration. The API key is included only on request.
+  String exportJson({bool includeKey = false}) =>
+      const JsonEncoder.withIndent('  ').convert(<String, dynamic>{
+        'providerId': providerId,
+        'baseUrl': baseUrl,
+        if (includeKey) 'apiKey': apiKey,
+        'chatModel': chatModel,
+        'imageModel': imageModel,
+        'persona': persona,
+      });
 
   JsonMap toJson() => <String, dynamic>{
         'enabled': enabled,
@@ -302,6 +406,40 @@ final class MediaLibraryItem {
         'description': description,
         'size': size,
         'createdAt': createdAt.toUtc().toIso8601String(),
+      };
+}
+
+/// One message in the direct "AI 助手" chat.
+final class AiChatTurn {
+  const AiChatTurn({
+    required this.role,
+    required this.content,
+    required this.at,
+    this.failed = false,
+  });
+
+  factory AiChatTurn.fromJson(JsonMap json) => AiChatTurn(
+        role: requireString(json, 'role') == 'assistant' ? 'assistant' : 'user',
+        content: requireString(json, 'content'),
+        at: requireDateTime(json, 'at'),
+        failed: json['failed'] == true,
+      );
+
+  /// `user` or `assistant`.
+  final String role;
+  final String content;
+  final DateTime at;
+
+  /// An error notice shown in the chat; never sent back to the model.
+  final bool failed;
+
+  bool get mine => role == 'user';
+
+  JsonMap toJson() => <String, dynamic>{
+        'role': role,
+        'content': content,
+        'at': at.toUtc().toIso8601String(),
+        if (failed) 'failed': true,
       };
 }
 

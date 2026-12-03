@@ -17,8 +17,42 @@ export class RealtimePublisher {
     this.emitToUsers(userIds, 'message:receipts', payload);
   }
 
+  messageRecalled(
+    userIds: readonly string[],
+    payload: { id: string; conversationId: string; recalledAt: Date },
+  ): void {
+    this.emitToUsers(userIds, 'message:recalled', payload);
+  }
+
+  /** Deleted for everyone (all members) or hidden for one user (own devices). */
+  messageRemoved(
+    userIds: readonly string[],
+    payload: { id: string; conversationId: string; scope: 'me' | 'all' },
+  ): void {
+    this.emitToUsers(userIds, 'message:removed', payload);
+  }
+
+  messageEdited(
+    userIds: readonly string[],
+    payload: { id: string; conversationId: string; editedAt: Date },
+  ): void {
+    this.emitToUsers(userIds, 'message:edited', payload);
+  }
+
+  conversationCleared(
+    userId: string,
+    payload: { conversationId: string; clearedAt: Date },
+  ): void {
+    this.emitToUsers([userId], 'conversation:cleared', payload);
+  }
+
   unreadChanged(userId: string, payload: object): void {
     this.emitToUsers([userId], 'conversation:unread', payload);
+  }
+
+  /** Friend requests or friendships changed for these users; clients refetch. */
+  friendsChanged(userIds: readonly string[]): void {
+    this.emitToUsers(userIds, 'friends:changed', {});
   }
 
   /** Circle metadata, membership, or join requests changed; clients refetch. */

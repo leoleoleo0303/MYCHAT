@@ -116,7 +116,9 @@ CREATE TABLE conversation_members (
   conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role conversation_role_enum NOT NULL DEFAULT 'MEMBER',
+  circle_access_level smallint NOT NULL DEFAULT 0 CHECK (circle_access_level BETWEEN 0 AND 3),
   joined_at timestamptz NOT NULL DEFAULT now(),
+  cleared_at timestamptz(3) NULL,
   CONSTRAINT UQ_conversation_members_pair UNIQUE (conversation_id, user_id)
 );
 CREATE INDEX IDX_conversation_members_user ON conversation_members(user_id);
@@ -132,8 +134,19 @@ CREATE TABLE messages (
   signature text NOT NULL,
   protocol_version varchar(16) NOT NULL,
   created_at timestamptz(3) NOT NULL DEFAULT now(),
+  recalled_at timestamptz(3) NULL,
+  deleted_at timestamptz(3) NULL,
+  edited_at timestamptz(3) NULL,
   CONSTRAINT UQ_messages_sender_client_id UNIQUE (sender_device_id, client_message_id)
 );
+
+CREATE TABLE message_hides (
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, message_id)
+);
+CREATE INDEX IDX_message_hides_message ON message_hides(message_id);
 CREATE INDEX IDX_messages_conversation_cursor ON messages(conversation_id, created_at, id);
 
 CREATE TABLE message_envelopes (
@@ -244,10 +257,29 @@ CREATE TABLE circle_posts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   circle_id uuid NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
   author_user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 4000),
-  created_at timestamptz(3) NOT NULL DEFAULT now()
+  body text CHECK (char_length(body) BETWEEN 1 AND 4000),
+  access_level smallint CHECK (access_level BETWEEN 0 AND 3),
+  sender_device_id uuid REFERENCES devices(id) ON DELETE RESTRICT,
+  encrypted_payload text,
+  signature text,
+  created_at timestamptz(3) NOT NULL DEFAULT now(),
+  CONSTRAINT circle_posts_content CHECK (
+    (coalesce(access_level, 0) = 0 AND body IS NOT NULL AND sender_device_id IS NULL
+      AND encrypted_payload IS NULL AND signature IS NULL)
+    OR (coalesce(access_level, 0) BETWEEN 1 AND 3 AND body IS NULL AND sender_device_id IS NOT NULL
+      AND encrypted_payload IS NOT NULL AND signature IS NOT NULL)
+  )
 );
 CREATE INDEX IDX_circle_posts_cursor ON circle_posts(circle_id, created_at, id);
+CREATE INDEX idx_circle_posts_level_cursor ON circle_posts(circle_id, access_level, created_at, id);
+
+CREATE TABLE circle_post_envelopes (
+  post_id uuid NOT NULL REFERENCES circle_posts(id) ON DELETE CASCADE,
+  recipient_device_id uuid NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  wrapped_key text NOT NULL,
+  PRIMARY KEY (post_id, recipient_device_id)
+);
+CREATE INDEX idx_circle_post_envelopes_device ON circle_post_envelopes(recipient_device_id, post_id);
 
 CREATE TABLE circle_comments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -258,6 +290,58 @@ CREATE TABLE circle_comments (
 );
 CREATE INDEX IDX_circle_comments_cursor ON circle_comments(post_id, created_at, id);
 
+CREATE TABLE short_videos (
+  id uuid PRIMARY KEY,
+  author_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  caption varchar(200) NOT NULL,
+  tags varchar(24)[] NOT NULL DEFAULT '{}',
+  duration_ms integer NOT NULL CHECK (duration_ms BETWEEN 1 AND 180000),
+  created_at timestamptz(3) NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX idx_short_videos_created ON short_videos(created_at, id);
+
+CREATE TABLE short_video_media (
+  video_id uuid PRIMARY KEY REFERENCES short_videos(id) ON DELETE CASCADE,
+  bytes bytea CHECK (octet_length(bytes) BETWEEN 1 AND 26214400),
+  storage_key uuid UNIQUE,
+  size integer NOT NULL CHECK (size = octet_length(bytes)),
+  CONSTRAINT short_video_media_source CHECK ((bytes IS NULL) <> (storage_key IS NULL)),
+  CONSTRAINT short_video_media_length CHECK (size BETWEEN 1 AND 1073741824)
+);
+
+CREATE TABLE short_video_reactions (
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  video_id uuid NOT NULL REFERENCES short_videos(id) ON DELETE CASCADE,
+  kind varchar(4) NOT NULL CHECK (kind IN ('like', 'save')),
+  PRIMARY KEY (user_id, video_id, kind)
+);
+CREATE INDEX idx_short_video_reactions_video ON short_video_reactions(video_id, kind);
+
+CREATE TABLE short_video_follows (
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  author_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  CHECK (user_id <> author_id),
+  PRIMARY KEY (user_id, author_id)
+);
+
+CREATE TABLE short_video_comments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  video_id uuid NOT NULL REFERENCES short_videos(id) ON DELETE CASCADE,
+  author_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body varchar(500) NOT NULL,
+  created_at timestamptz(3) NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX idx_short_video_comments_video ON short_video_comments(video_id, created_at, id);
+
+CREATE TABLE short_video_views (
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  video_id uuid NOT NULL REFERENCES short_videos(id) ON DELETE CASCADE,
+  milestone smallint NOT NULL CHECK (milestone IN (1, 2)),
+  created_at timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (user_id, video_id, milestone)
+);
+CREATE INDEX idx_short_video_views_user_recent ON short_video_views(user_id, created_at);
+
 -- Upgrade scripts in infrastructure/postgres/migrations record themselves here.
 -- A fresh install already contains every migration listed below.
 CREATE TABLE schema_migrations (
@@ -265,3 +349,6 @@ CREATE TABLE schema_migrations (
   applied_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO schema_migrations (version) VALUES ('002-circles');
+INSERT INTO schema_migrations (version) VALUES ('005-short-videos');
+INSERT INTO schema_migrations (version) VALUES ('006-short-video-storage');
+INSERT INTO schema_migrations (version) VALUES ('007-circle-message-access');

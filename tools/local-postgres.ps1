@@ -160,6 +160,8 @@ switch ($Action) {
         # -1 wraps the whole file in one transaction: it applies fully or not at all.
         $result = Invoke-Pg 'psql.exe' ($psqlBase + @('-1', '-f', $file.FullName))
         if ($result.Code -ne 0) { throw "migration $version failed (rolled back):`n$($result.Output)" }
+        $result = Invoke-Pg 'psql.exe' ($psqlBase + @('-c', "INSERT INTO schema_migrations(version) VALUES ('$version') ON CONFLICT DO NOTHING;"))
+        if ($result.Code -ne 0) { throw "recording migration $version failed:`n$($result.Output)" }
         Write-Host "applied $version" -ForegroundColor Green
       }
     }

@@ -30,15 +30,25 @@ final class RealtimeService {
     final io.Socket socket = io.io(
       AppConfig.realtimeUrl,
       io.OptionBuilder()
+          .setPath(AppConfig.realtimePath)
           .setTransports(<String>['websocket'])
           .setAuth(<String, dynamic>{'token': 'Bearer $accessToken'})
           .disableAutoConnect()
           .enableForceNew()
-          .setReconnectionAttempts(4)
+          // Keep retrying: a server restart (deploy) or a network switch must
+          // not leave the client offline until the app is restarted.
+          .setReconnectionAttempts(double.infinity)
           .setReconnectionDelay(1000)
+          .setReconnectionDelayMax(10000)
+          .setRandomizationFactor(0.5)
           .build(),
     );
     _socket = socket;
+    socket.onConnect((Object? _) {
+      if (!_events.isClosed) {
+        _events.add(const RealtimeConnected());
+      }
+    });
     socket.on('message:new', (Object? data) {
       _parseAndAdd(
         data,
@@ -50,6 +60,26 @@ final class RealtimeService {
         data,
         (JsonMap json) => ReceiptNotification.fromJson(json),
       );
+    });
+    socket.on('message:recalled', (Object? data) {
+      _parseAndAdd(
+        data,
+        (JsonMap json) => MessageRecalledNotification.fromJson(json),
+      );
+    });
+    socket.on('message:removed', (Object? data) {
+      _parseAndAdd(data, (JsonMap json) => MessageRemovedNotification.fromJson(json));
+    });
+    socket.on('message:edited', (Object? data) {
+      _parseAndAdd(data, (JsonMap json) => MessageEditedNotification.fromJson(json));
+    });
+    socket.on('conversation:cleared', (Object? data) {
+      _parseAndAdd(data, (JsonMap json) => ConversationClearedNotification.fromJson(json));
+    });
+    socket.on('friends:changed', (Object? _) {
+      if (!_events.isClosed) {
+        _events.add(const FriendsChangedNotification());
+      }
     });
     socket.on('conversation:unread', (Object? data) {
       _parseAndAdd(

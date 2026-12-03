@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -219,6 +220,22 @@ export class AuthService {
       await manager.save(Session, session);
       return this.toAuthResult(tokens, user, device);
     });
+  }
+
+  /**
+   * Confirms the signed-in user's password (the client derives its backup
+   * key from it). A wrong password is 403, not 401: clients treat 401 as an
+   * expired session and would sign the user out.
+   */
+  async verifyPassword(principal: AccessPrincipal, password: string): Promise<void> {
+    const user = await this.users
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('user.id = :id', { id: principal.userId })
+      .getOne();
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
+      throw new ForbiddenException('Password is incorrect');
+    }
   }
 
   async logout(principal: AccessPrincipal): Promise<void> {

@@ -1,5 +1,9 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  Equals,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsIn,
@@ -11,12 +15,15 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { IsCanonicalBase64 } from '../common/base64.validator';
 import {
   CircleJoinMode,
   CircleVisibility,
   ConversationRole,
 } from '../database/entities';
+import { MessageEnvelopeDto } from '../messages/messages.dto';
 
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
@@ -36,8 +43,9 @@ export class CreateCircleDto {
   @IsEnum(CircleVisibility)
   visibility!: CircleVisibility;
 
+  @IsOptional()
   @IsEnum(CircleJoinMode)
-  joinMode!: CircleJoinMode;
+  joinMode?: CircleJoinMode;
 }
 
 export class UpdateCircleDto {
@@ -99,6 +107,48 @@ export class CreateCirclePostDto {
   @IsString()
   @Length(1, 4000)
   body!: string;
+
+  @IsOptional()
+  @Equals(0)
+  level?: 0;
+}
+
+export class CircleAccessLevelDto {
+  @IsInt()
+  @Min(0)
+  @Max(3)
+  level!: number;
+}
+
+export class CirclePostDevicesQueryDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(3)
+  level!: number;
+}
+
+export class CreateEncryptedCirclePostDto {
+  @IsUUID('4')
+  id!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(3)
+  level!: number;
+
+  @IsCanonicalBase64({ minBytes: 29, maxBytes: 32_768 })
+  encryptedPayload!: string;
+
+  @IsCanonicalBase64({ exactBytes: 64 })
+  signature!: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(2000)
+  @ValidateNested({ each: true })
+  @Type(() => MessageEnvelopeDto)
+  envelopes!: MessageEnvelopeDto[];
 }
 
 export class CreateCircleCommentDto {
@@ -120,4 +170,13 @@ export class CursorPageQueryDto {
   @Min(1)
   @Max(50)
   limit = 20;
+}
+
+export class CirclePostsQueryDto extends CursorPageQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(3)
+  level?: number;
 }

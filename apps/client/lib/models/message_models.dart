@@ -148,11 +148,15 @@ final class MessageView {
     required this.wrappedKey,
     required this.senderDevice,
     this.receipt = const MessageReceiptView.sent(),
+    this.recalledAt,
+    this.editedAt,
   });
 
   factory MessageView.fromJson(JsonMap json) {
     final Object? receiptJson = json['receipt'];
     return MessageView(
+      recalledAt: optionalDateTime(json, 'recalledAt'),
+      editedAt: optionalDateTime(json, 'editedAt'),
       id: requireString(json, 'id'),
       clientMessageId: requireString(json, 'clientMessageId'),
       conversationId: requireString(json, 'conversationId'),
@@ -187,6 +191,17 @@ final class MessageView {
   final SenderDevice senderDevice;
   final MessageReceiptView receipt;
 
+  /// Set when the sender recalled the message; its content is gone.
+  final DateTime? recalledAt;
+
+  /// Set when the sender edited the text after sending.
+  final DateTime? editedAt;
+
+  bool get recalled => recalledAt != null;
+
+  /// Messages can be recalled for this long after sending (server-enforced).
+  static const Duration recallWindow = Duration(minutes: 2);
+
   MessageView copyWithReceipt(MessageReceiptView value) => MessageView(
         id: id,
         clientMessageId: clientMessageId,
@@ -200,7 +215,43 @@ final class MessageView {
         wrappedKey: wrappedKey,
         senderDevice: senderDevice,
         receipt: value,
+        recalledAt: recalledAt,
+        editedAt: editedAt,
       );
+
+  MessageView copyAsRecalled(DateTime at) => MessageView(
+        id: id,
+        clientMessageId: clientMessageId,
+        conversationId: conversationId,
+        senderUserId: senderUserId,
+        kind: kind,
+        encryptedPayload: '',
+        signature: '',
+        protocolVersion: protocolVersion,
+        createdAt: createdAt,
+        wrappedKey: null,
+        senderDevice: senderDevice,
+        receipt: receipt,
+        recalledAt: at,
+      );
+}
+
+final class RecallResult {
+  const RecallResult({
+    required this.id,
+    required this.conversationId,
+    required this.recalledAt,
+  });
+
+  factory RecallResult.fromJson(JsonMap json) => RecallResult(
+        id: requireString(json, 'id'),
+        conversationId: requireString(json, 'conversationId'),
+        recalledAt: requireDateTime(json, 'recalledAt'),
+      );
+
+  final String id;
+  final String conversationId;
+  final DateTime recalledAt;
 }
 
 final class MessagePage {
@@ -443,29 +494,285 @@ final class FileMessagePayload {
       };
 }
 
+/// A shared point. Coordinates are WGS-84 as reported by the device; the
+/// payload travels inside the encrypted message (`type: location`).
+final class LocationPayload {
+  const LocationPayload({
+    required this.latitude,
+    required this.longitude,
+    required this.sentAt,
+    this.accuracyMeters,
+    this.label,
+  });
+
+  factory LocationPayload.fromJson(JsonMap json) {
+    if (requireInt(json, 'v') != 1 || requireString(json, 'type') != 'location') {
+      throw const FormatException('位置消息 schema 不受支持');
+    }
+    final double latitude = _requireNumber(json, 'lat');
+    final double longitude = _requireNumber(json, 'lng');
+    if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      throw const FormatException('位置坐标超出范围');
+    }
+    final Object? rawAccuracy = json['accuracy'];
+    final double? accuracy = rawAccuracy is num ? rawAccuracy.toDouble() : null;
+    final String? label = optionalString(json, 'label')?.trim();
+    return LocationPayload(
+      latitude: latitude,
+      longitude: longitude,
+      accuracyMeters: accuracy != null && accuracy >= 0 ? accuracy : null,
+      label: label == null || label.isEmpty
+          ? null
+          : label.substring(0, label.length.clamp(0, maxLabelLength)),
+      sentAt: requireDateTime(json, 'sentAt'),
+    );
+  }
+
+  static const int maxLabelLength = 80;
+
+  final double latitude;
+  final double longitude;
+  final double? accuracyMeters;
+  final String? label;
+  final DateTime sentAt;
+
+  String get coordinatesLabel =>
+      '${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)}';
+
+  /// AMap (高德) marker page; opens the AMap app when installed. AMap
+  /// converts from WGS-84 itself because of `coordinate=wgs84`.
+  Uri get amapUri => Uri.https('uri.amap.com', '/marker', <String, String>{
+        'position': '${longitude.toStringAsFixed(6)},${latitude.toStringAsFixed(6)}',
+        'name': label ?? '共享的位置',
+        'coordinate': 'wgs84',
+        'callnative': '1',
+        'src': 'mywechat',
+      });
+
+  JsonMap toJson() => <String, dynamic>{
+        'v': 1,
+        'type': 'location',
+        'lat': latitude,
+        'lng': longitude,
+        if (accuracyMeters != null) 'accuracy': accuracyMeters,
+        if (label != null) 'label': label,
+        'sentAt': sentAt.toUtc().toIso8601String(),
+      };
+
+  static double _requireNumber(JsonMap json, String key) {
+    final Object? value = json[key];
+    if (value is! num || !value.isFinite) {
+      throw FormatException('字段 $key 不是有效数字');
+    }
+    return value.toDouble();
+  }
+}
+
+/// Quote of an earlier message, embedded (encrypted) in a reply so the
+/// recipient can render it without looking the original up.
+final class ReplyReference {
+  const ReplyReference({
+    required this.messageId,
+    required this.senderUserId,
+    required this.preview,
+  });
+
+  /// Returns null for anything malformed: a broken quote must not hide the
+  /// reply text itself.
+  static ReplyReference? tryParse(Object? value) {
+    if (value is! Map<String, dynamic>) {
+      return null;
+    }
+    final Object? id = value['id'];
+    final Object? sender = value['sender'];
+    final Object? preview = value['preview'];
+    if (id is! String || sender is! String || preview is! String) {
+      return null;
+    }
+    return ReplyReference(
+      messageId: id,
+      senderUserId: sender,
+      preview: preview.length > maxPreviewLength
+          ? preview.substring(0, maxPreviewLength)
+          : preview,
+    );
+  }
+
+  static const int maxPreviewLength = 120;
+
+  final String messageId;
+  final String senderUserId;
+  final String preview;
+
+  JsonMap toJson() => <String, dynamic>{
+        'id': messageId,
+        'sender': senderUserId,
+        'preview': preview,
+      };
+}
+
+/// A "cipher message": [data] is [scheme]-encoded text that both sides see as
+/// gibberish until they decode it. Wire name lives in CipherScheme.wire.
+final class CipherPayload {
+  const CipherPayload({
+    required this.scheme,
+    required this.data,
+    required this.sentAt,
+    this.hint,
+  });
+
+  factory CipherPayload.fromJson(JsonMap json) {
+    if (requireInt(json, 'v') != 1 || requireString(json, 'type') != 'cipher') {
+      throw const FormatException('密文消息 schema 不受支持');
+    }
+    final String data = requireString(json, 'data');
+    if (data.isEmpty || data.length > 64 * 1024) {
+      throw const FormatException('密文长度无效');
+    }
+    final String? hint = optionalString(json, 'hint')?.trim();
+    return CipherPayload(
+      scheme: requireString(json, 'scheme'),
+      data: data,
+      hint: hint == null || hint.isEmpty ? null : hint,
+      sentAt: requireDateTime(json, 'sentAt'),
+    );
+  }
+
+  final String scheme;
+  final String data;
+  final String? hint;
+  final DateTime sentAt;
+
+  JsonMap toJson() => <String, dynamic>{
+        'v': 1,
+        'type': 'cipher',
+        'scheme': scheme,
+        'data': data,
+        if (hint != null) 'hint': hint,
+        'sentAt': sentAt.toUtc().toIso8601String(),
+      };
+}
+
 final class DecryptedMessage {
   const DecryptedMessage._({
     required this.decryptable,
     this.text,
     this.file,
+    this.location,
+    this.cipher,
+    this.reply,
     this.ai = false,
   });
 
   const DecryptedMessage.unavailable()
       : this._(decryptable: false);
 
-  const DecryptedMessage.text(String value, {bool ai = false})
-      : this._(decryptable: true, text: value, ai: ai);
+  const DecryptedMessage.text(
+    String value, {
+    bool ai = false,
+    ReplyReference? reply,
+  }) : this._(decryptable: true, text: value, ai: ai, reply: reply);
 
   const DecryptedMessage.file(FileMessagePayload value, {bool ai = false})
       : this._(decryptable: true, file: value, ai: ai);
 
+  const DecryptedMessage.location(LocationPayload value)
+      : this._(decryptable: true, location: value);
+
+  const DecryptedMessage.cipher(CipherPayload value)
+      : this._(decryptable: true, cipher: value);
+
+  /// Maps a verified, decrypted payload to a message. Used for live messages
+  /// and for the local archive, so both accept exactly the same schemas.
+  /// Throws [FormatException] for anything malformed.
+  factory DecryptedMessage.fromPlaintext(MessageKind kind, JsonMap json) {
+    if (requireInt(json, 'v') != 1) {
+      throw const FormatException('消息明文版本不受支持');
+    }
+    final String type = requireString(json, 'type');
+    // The marker is inside the signed ciphertext, so the server cannot add
+    // or strip it. Anything other than literal `true` means "not AI".
+    final bool ai = json['ai'] == true;
+    if (kind == MessageKind.text && type == 'text') {
+      final String text = requireString(json, 'text');
+      requireDateTime(json, 'sentAt');
+      return DecryptedMessage.text(
+        text,
+        ai: ai,
+        reply: ReplyReference.tryParse(json['reply']),
+      );
+    }
+    // Locations use the TEXT wire kind, so the server cannot tell them apart.
+    if (kind == MessageKind.text && type == 'location') {
+      return DecryptedMessage.location(LocationPayload.fromJson(json));
+    }
+    if (kind == MessageKind.text && type == 'cipher') {
+      return DecryptedMessage.cipher(CipherPayload.fromJson(json));
+    }
+    if (kind == MessageKind.file && type == 'file') {
+      return DecryptedMessage.file(FileMessagePayload.fromJson(json), ai: ai);
+    }
+    throw const FormatException('消息类型不受支持');
+  }
+
   final bool decryptable;
   final String? text;
   final FileMessagePayload? file;
+  final LocationPayload? location;
+  final CipherPayload? cipher;
+
+  /// Set when this text message quotes an earlier one.
+  final ReplyReference? reply;
 
   /// The sender's AI assistant wrote this message (signed `ai: true` marker
   /// inside the encrypted payload). Auto-reply never answers these, which
   /// stops two assistants from replying to each other forever.
   final bool ai;
+
+  /// The plaintext payload in the wire schema ([DecryptedMessage.fromPlaintext]
+  /// reads it back). Null when there is no content.
+  JsonMap? toPlaintext({required DateTime sentAt}) {
+    final String sent = sentAt.toUtc().toIso8601String();
+    if (text != null) {
+      return <String, dynamic>{
+        'v': 1,
+        'type': 'text',
+        'text': text,
+        'sentAt': sent,
+        if (ai) 'ai': true,
+        if (reply != null) 'reply': reply!.toJson(),
+      };
+    }
+    if (file != null) {
+      return <String, dynamic>{...file!.toJson(), if (ai) 'ai': true};
+    }
+    if (location != null) {
+      return location!.toJson();
+    }
+    if (cipher != null) {
+      return cipher!.toJson();
+    }
+    return null;
+  }
+
+  /// One-line summary used for quotes.
+  String get previewText {
+    if (text != null) {
+      return text!.replaceAll(RegExp(r'\s+'), ' ').trim();
+    }
+    final FileMessagePayload? payload = file;
+    if (payload != null) {
+      if (payload.isImage) return '[图片]';
+      if (payload.isVideo) return '[视频]';
+      return '[文件] ${payload.name}';
+    }
+    final LocationPayload? place = location;
+    if (place != null) {
+      return '[位置] ${place.label ?? place.coordinatesLabel}';
+    }
+    if (cipher != null) {
+      return '[密文消息]';
+    }
+    return '[消息]';
+  }
 }

@@ -1,0 +1,36 @@
+[Unit]
+Description=MyWechat API (NestJS)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mywechat
+Group=mywechat
+WorkingDirectory=/opt/mywechat/current/server/apps/server
+EnvironmentFile=/etc/mywechat/server.env
+# The host is shared and has little free memory: cap the V8 heap and the unit.
+Environment=NODE_OPTIONS=--max-old-space-size=256
+ExecStart=/usr/bin/node dist/main.js
+Restart=on-failure
+RestartSec=5
+MemoryMax=512M
+TimeoutStopSec=20
+
+# Hardening: the service can write only its data directory.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/mywechat
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

@@ -191,8 +191,20 @@ export class ConversationsService {
       .innerJoin('receipt.message', 'message')
       .select('message.conversationId', 'conversationId')
       .addSelect('COUNT(receipt.id)', 'unreadCount')
+      .innerJoin(
+        ConversationMember,
+        'member',
+        'member.conversationId = message.conversationId AND member.userId = :userId',
+        { userId },
+      )
       .where('receipt.recipientUserId = :userId', { userId })
       .andWhere('receipt.readAt IS NULL')
+      .andWhere('message.recalledAt IS NULL')
+      .andWhere('message.deletedAt IS NULL')
+      .andWhere('(member.clearedAt IS NULL OR message.createdAt > member.clearedAt)')
+      .andWhere(
+        'NOT EXISTS (SELECT 1 FROM message_hides hide WHERE hide.message_id = message.id AND hide.user_id = :userId)',
+      )
       .andWhere('message.conversationId IN (:...conversationIds)', {
         conversationIds,
       })
@@ -201,6 +213,29 @@ export class ConversationsService {
     return new Map(
       rows.map((row) => [row.conversationId, Number(row.unreadCount)]),
     );
+  }
+
+  /** Newest message this member can still see (respects join, clear, deletes). */
+  private latestVisibleMessage(
+    conversationId: string,
+    member: ConversationMember,
+  ): Promise<Message | null> {
+    const builder = this.messages
+      .createQueryBuilder('message')
+      .where('message.conversationId = :conversationId', { conversationId })
+      .andWhere('message.createdAt >= :joinedAt', { joinedAt: member.joinedAt })
+      .andWhere('message.deletedAt IS NULL')
+      .andWhere(
+        'NOT EXISTS (SELECT 1 FROM message_hides hide WHERE hide.message_id = message.id AND hide.user_id = :viewerId)',
+        { viewerId: member.userId },
+      );
+    if (member.clearedAt) {
+      builder.andWhere('message.createdAt > :clearedAt', { clearedAt: member.clearedAt });
+    }
+    return builder
+      .orderBy('message.createdAt', 'DESC')
+      .addOrderBy('message.id', 'DESC')
+      .getOne();
   }
 
   private lastMessageView(last: Message | null): object | null {
@@ -212,6 +247,7 @@ export class ConversationsService {
           kind: last.kind,
           protocolVersion: last.protocolVersion,
           createdAt: last.createdAt,
+          recalledAt: last.recalledAt ?? null,
         }
       : null;
   }
@@ -228,17 +264,16 @@ export class ConversationsService {
         userId: currentUserId,
       }),
       this.members.countBy({ conversationId: conversation.id }),
-      this.messages.findOne({
-        where: { conversationId: conversation.id },
-        order: { createdAt: 'DESC', id: 'DESC' },
-      }),
+      this.members
+        .findOneBy({ conversationId: conversation.id, userId: currentUserId })
+        .then((member) =>
+          member ? this.latestVisibleMessage(conversation.id, member) : null,
+        ),
     ]);
     if (!circle || !membership) {
       throw new ForbiddenException('Conversation membership is invalid');
     }
-    // Messages from before this member joined are hidden by MessagesService.
-    const visibleLast =
-      last && last.createdAt >= membership.joinedAt ? last : null;
+    const visibleLast = last;
     return {
       id: conversation.id,
       type: conversation.type,
@@ -274,12 +309,14 @@ export class ConversationsService {
     if (!otherMembership) {
       throw new ForbiddenException('Conversation membership is invalid');
     }
+    const ownMembership = memberships.find(
+      (member) => member.userId === currentUserId,
+    );
     const [other, last, friendship] = await Promise.all([
       this.users.findOneBy({ id: otherMembership.userId }),
-      this.messages.findOne({
-        where: { conversationId: conversation.id },
-        order: { createdAt: 'DESC', id: 'DESC' },
-      }),
+      ownMembership
+        ? this.latestVisibleMessage(conversation.id, ownMembership)
+        : Promise.resolve(null),
       this.friendships.findOneBy({
         pairKey: conversation.directKey ?? '',
         status: FriendshipStatus.ACCEPTED,

@@ -20,8 +20,8 @@
     X-Content-Type-Options "nosniff"
     X-Frame-Options "DENY"
     Referrer-Policy "no-referrer"
-    Permissions-Policy "camera=(self), microphone=(self), geolocation=()"
-    Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss: https://*.googleapis.com https://*.firebaseio.com {$AI_CONNECT_SRC:https://api.openai.com https://api.deepseek.com https://dashscope.aliyuncs.com https://api.moonshot.cn https://open.bigmodel.cn}; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+    Permissions-Policy "camera=(self), microphone=(self), geolocation=(self)"
+    Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob: https://*.is.autonavi.com https://api.openverse.org; media-src 'self' blob: https:; connect-src 'self' wss: https://*.is.autonavi.com https://api.openverse.org https://fonts.gstatic.com https://www.gstatic.com https://*.googleapis.com https://*.firebaseio.com {$AI_CONNECT_SRC:https://api.openai.com https://api.deepseek.com https://dashscope.aliyuncs.com https://api.moonshot.cn https://open.bigmodel.cn}; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     -Server
   }
 }

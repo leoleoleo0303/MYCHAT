@@ -23,7 +23,7 @@ import 'secure_storage_service.dart';
 ///
 /// Decrypted chat text leaves this device only towards the AI provider the
 /// user configured. Settings, the API key, intent notes and the media library
-/// stay in local secure storage / app files and never reach the MyWechat
+/// stay in local secure storage / app files and never reach the MYChat
 /// server.
 ///
 /// Safeguards for automatic sending:
@@ -248,6 +248,22 @@ final class AiAssistantService extends ChangeNotifier {
     _notify();
   }
 
+  Future<String> shortVideoSearchKeywords(String query) async {
+    final String response = await _client.chat(
+      settings: _settings,
+      messages: <({String role, String content})>[
+        (
+          role: 'system',
+          content: '从短视频搜索词中提取最多五个简短的同义词或主题词。'
+              '只返回用逗号分隔的关键词。',
+        ),
+        (role: 'user', content: query),
+      ],
+      temperature: 0,
+    );
+    return String.fromCharCodes(response.runes.take(150));
+  }
+
   Future<String> testConnection() async {
     final String reply = await _client.chat(
       settings: _settings,
@@ -422,6 +438,69 @@ final class AiAssistantService extends ChangeNotifier {
     if (!_settings.enabled || !_settings.chatConfigured) {
       throw const AiException('请先在“我的 → AI 助手”中启用并填写服务地址和模型');
     }
+  }
+
+  // ------------------------------------------------------ direct AI chat
+
+  static const int _maxChatTurns = 200;
+  static const int _chatContextTurns = 24;
+  static const String directChatSystemPrompt =
+      '你是 MYChat 内置的 AI 助手。默认使用简体中文，回答准确、简洁、友好；'
+      '需要时使用 Markdown 列表或代码块。';
+
+  /// Direct chat history with the AI, stored only on this device.
+  Future<List<AiChatTurn>> loadChatHistory() async {
+    final String username = await _requireUsername();
+    try {
+      final String? raw = await _storage.readAccountValue(username, 'ai.chat');
+      if (raw == null) {
+        return <AiChatTurn>[];
+      }
+      return parseObjectList<AiChatTurn>(jsonDecode(raw), AiChatTurn.fromJson)
+          .toList();
+    } on Object {
+      return <AiChatTurn>[];
+    }
+  }
+
+  Future<void> saveChatHistory(List<AiChatTurn> turns) async {
+    final String username = await _requireUsername();
+    final List<AiChatTurn> kept = turns.length > _maxChatTurns
+        ? turns.sublist(turns.length - _maxChatTurns)
+        : turns;
+    if (kept.isEmpty) {
+      await _storage.deleteAccountValue(username, 'ai.chat');
+      return;
+    }
+    await _storage.writeAccountValue(
+      username,
+      'ai.chat',
+      jsonEncode(kept.map((AiChatTurn turn) => turn.toJson()).toList()),
+    );
+  }
+
+  /// Sends the recent [history] (ending with the user's new message) to the
+  /// configured model. Works without enabling the auto-reply assistant.
+  Future<String> chatDirect(List<AiChatTurn> history) async {
+    await ensureLoaded();
+    if (!_settings.chatReady) {
+      throw const AiException('请先填写 API Key、接口地址和模型');
+    }
+    final Iterable<AiChatTurn> recent = history
+        .where((AiChatTurn turn) => !turn.failed)
+        .toList()
+        .reversed
+        .take(_chatContextTurns)
+        .toList()
+        .reversed;
+    return _client.chat(
+      settings: _settings,
+      messages: <({String role, String content})>[
+        (role: 'system', content: directChatSystemPrompt),
+        for (final AiChatTurn turn in recent)
+          (role: turn.role, content: turn.content),
+      ],
+    );
   }
 
   // --------------------------------------------------------- media library
@@ -851,6 +930,13 @@ final class AiAssistantService extends ChangeNotifier {
     final String? text = message.text;
     if (text != null) {
       return text.length > 600 ? '${text.substring(0, 600)}…' : text;
+    }
+    final LocationPayload? location = message.location;
+    if (location != null) {
+      // Coordinates stay on the device; the model only learns that a place was shared.
+      return location.label == null
+          ? '[分享了一个位置]'
+          : '[分享了位置：${location.label}]';
     }
     final FileMessagePayload? file = message.file;
     if (file == null) {

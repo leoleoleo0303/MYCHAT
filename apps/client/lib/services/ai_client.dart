@@ -18,7 +18,7 @@ final class AiException implements Exception {
 
 /// Minimal client for OpenAI-compatible `/chat/completions` and
 /// `/images/generations`. Requests go straight from this device to the
-/// provider the user configured; they never pass through the MyWechat server.
+/// provider the user configured; they never pass through the MYChat server.
 final class AiClient {
   AiClient({http.Client? httpClient}) : _http = httpClient ?? http.Client();
 

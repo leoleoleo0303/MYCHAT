@@ -30,15 +30,76 @@ final class SecureStorageService {
     return _storage.read(key: _key(username, 'data.$name'));
   }
 
-  Future<void> writeAccountValue(String username, String name, String value) {
+  Future<void> writeAccountValue(String username, String name, String value) async {
     _checkSettingName(name);
-    return _storage.write(key: _key(username, 'data.$name'), value: value);
+    await _storage.write(key: _key(username, 'data.$name'), value: value);
+    onAccountDataChanged?.call(normalizeUsername(username));
   }
 
-  Future<void> deleteAccountValue(String username, String name) {
+  Future<void> deleteAccountValue(String username, String name) async {
     _checkSettingName(name);
-    return _storage.delete(key: _key(username, 'data.$name'));
+    await _storage.delete(key: _key(username, 'data.$name'));
+    onAccountDataChanged?.call(normalizeUsername(username));
   }
+
+  /// Notified after any account value changes (the backup marks itself
+  /// dirty).
+  void Function(String username)? onAccountDataChanged;
+
+  /// Every account value of [username], keyed by name.
+  Future<Map<String, String>> readAllAccountValues(String username) async {
+    final String prefix = _key(username, 'data.');
+    final Map<String, String> all = await _storage.readAll();
+    return <String, String>{
+      for (final MapEntry<String, String> entry in all.entries)
+        if (entry.key.startsWith(prefix))
+          entry.key.substring(prefix.length): entry.value,
+    };
+  }
+
+  /// Local-vault key material and backup preferences. Not account values:
+  /// they are never written into a backup themselves.
+  Future<String?> readVaultValue(String username, String name) {
+    _checkSettingName(name);
+    return _storage.read(key: _key(username, 'vault.$name'));
+  }
+
+  Future<void> writeVaultValue(String username, String name, String value) {
+    _checkSettingName(name);
+    return _storage.write(key: _key(username, 'vault.$name'), value: value);
+  }
+
+  /// Stores a device identity restored from a backup.
+  Future<void> writeIdentity(DeviceIdentity identity) => _storage.write(
+        key: _key(identity.username, 'identity'),
+        value: jsonEncode(_identityJson(identity)),
+      );
+
+  /// Forgets the device key pair (used when a restored key was revoked).
+  Future<void> deleteIdentity(String username) =>
+      _storage.delete(key: _key(username, 'identity'));
+
+  static Map<String, String> _identityJson(DeviceIdentity identity) =>
+      <String, String>{
+        'encryptionPrivateKey': base64Encode(identity.encryptionPrivateKey),
+        'encryptionPublicKey': base64Encode(identity.encryptionPublicKey),
+        'signingPrivateKey': base64Encode(identity.signingPrivateKey),
+        'signingPublicKey': base64Encode(identity.signingPublicKey),
+      };
+
+  /// Parses the identity JSON written by [identityToJson] (also used by
+  /// backups). Throws [FormatException] for anything malformed.
+  static DeviceIdentity identityFromJson(String username, JsonMap json) =>
+      DeviceIdentity(
+        username: normalizeUsername(username),
+        encryptionPrivateKey: _decode32(requireString(json, 'encryptionPrivateKey')),
+        encryptionPublicKey: _decode32(requireString(json, 'encryptionPublicKey')),
+        signingPrivateKey: _decode32(requireString(json, 'signingPrivateKey')),
+        signingPublicKey: _decode32(requireString(json, 'signingPublicKey')),
+      );
+
+  static Map<String, String> identityToJson(DeviceIdentity identity) =>
+      _identityJson(identity);
 
   static void _checkSettingName(String name) {
     if (!_settingName.hasMatch(name)) {
@@ -73,15 +134,7 @@ final class SecureStorageService {
       signingPublicKey: Uint8List.fromList(signingPublic.bytes),
     );
     // Persist before register/login. Private keys never enter an API payload.
-    await _storage.write(
-      key: _key(username, 'identity'),
-      value: jsonEncode(<String, dynamic>{
-        'encryptionPrivateKey': base64Encode(identity.encryptionPrivateKey),
-        'encryptionPublicKey': base64Encode(identity.encryptionPublicKey),
-        'signingPrivateKey': base64Encode(identity.signingPrivateKey),
-        'signingPublicKey': base64Encode(identity.signingPublicKey),
-      }),
-    );
+    await writeIdentity(identity);
     return identity;
   }
 
@@ -93,22 +146,7 @@ final class SecureStorageService {
     }
     try {
       final Object? decoded = jsonDecode(encoded);
-      final JsonMap json = requireJsonMap(decoded, '设备身份');
-      final Uint8List encryptionPrivate =
-          _decode32(requireString(json, 'encryptionPrivateKey'));
-      final Uint8List encryptionPublic =
-          _decode32(requireString(json, 'encryptionPublicKey'));
-      final Uint8List signingPrivate =
-          _decode32(requireString(json, 'signingPrivateKey'));
-      final Uint8List signingPublic =
-          _decode32(requireString(json, 'signingPublicKey'));
-      return DeviceIdentity(
-        username: username,
-        encryptionPrivateKey: encryptionPrivate,
-        encryptionPublicKey: encryptionPublic,
-        signingPrivateKey: signingPrivate,
-        signingPublicKey: signingPublic,
-      );
+      return identityFromJson(username, requireJsonMap(decoded, '设备身份'));
     } on Object catch (error) {
       throw StateError('设备密钥存储已损坏：$error');
     }

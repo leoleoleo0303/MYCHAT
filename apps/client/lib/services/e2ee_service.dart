@@ -164,23 +164,10 @@ final class E2eeService {
         SecretKey(contentKey),
       );
       final Object? decoded = jsonDecode(utf8.decode(plain));
-      final JsonMap json = requireJsonMap(decoded, '消息明文');
-      if (requireInt(json, 'v') != 1) {
-        return const DecryptedMessage.unavailable();
-      }
-      final String type = requireString(json, 'type');
-      // The marker is inside the signed ciphertext, so the server cannot add
-      // or strip it. Anything other than literal `true` means "not AI".
-      final bool ai = json['ai'] == true;
-      if (message.kind == MessageKind.text && type == 'text') {
-        final String text = requireString(json, 'text');
-        requireDateTime(json, 'sentAt');
-        return DecryptedMessage.text(text, ai: ai);
-      }
-      if (message.kind == MessageKind.file && type == 'file') {
-        return DecryptedMessage.file(FileMessagePayload.fromJson(json), ai: ai);
-      }
-      return const DecryptedMessage.unavailable();
+      return DecryptedMessage.fromPlaintext(
+        message.kind,
+        requireJsonMap(decoded, '消息明文'),
+      );
     } on Object {
       // Authentication failure, malformed canonical Base64, missing envelope,
       // invalid UTF-8, or an unsupported schema are all indistinguishable in UI.
